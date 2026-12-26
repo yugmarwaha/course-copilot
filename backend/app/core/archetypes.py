@@ -92,7 +92,7 @@ _ARCHETYPES: dict[str, type[_ArchetypeBase]] = {
 
 
 def register_archetype(name: str, schema: type[_ArchetypeBase]) -> None:
-    """Register a new (team-defined) archetype. See module docstring."""
+    """Register a new archetype. See module docstring."""
     if name in _ARCHETYPES:
         raise ValueError(f"archetype {name!r} already registered")
     if not issubclass(schema, _ArchetypeBase):

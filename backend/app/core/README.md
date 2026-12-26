@@ -11,13 +11,21 @@ This folder is the harness. It finds agents, runs them, validates and verifies t
 | `orchestrator.py` | Resolves inputs and upstream agents, applies the cache, triggers runs, and executes them. | `request_run`, `execute_run`, `resource_change_event`, `resolve_resources`, `resolve_upstream_outputs`, `propagate_upstream_update`, `compute_fingerprint`, `is_stale`, `latest_output_run`, `DependencyCycleError` |
 | `archetypes.py` | Holds the five output schemas and the citation schema. | `SourceRef`, `validate_payload`, `register_archetype`, `known_archetypes` |
 | `verifier.py` | Asks an LLM judge whether each item's cited evidence supports it. | `verify_item`, `VerificationPolicy`, `DEFAULT_POLICY`, `ItemVerdict` |
-| `llm.py` | Wraps google-genai and writes one `LlmCall` row with cost for every call. | `LlmClient`, `BoundLlm`, `client_kwargs`, `compute_cost_usd`, `parse_json_lenient` |
+| `retrieval.py` | Ranks 1,200-character passages with 200 characters of overlap. Combines keyword and OpenAI embedding ranks, checks exact excerpts and asks the verifier before saving an answer. | `search`, `ask` |
+| `llm.py` | Wraps the OpenAI and Google Gen AI SDKs and writes one `LlmCall` row with cost for every call. | `LlmClient`, `BoundLlm`, `client_kwargs`, `compute_cost_usd`, `parse_json_lenient` |
 | `queue.py` | Puts jobs on Redis through RQ. | `enqueue` |
 | `tools.py` | Declares tools for the tool loop and ships three read-only repo tools. | `ToolSpec`, `ToolRefused`, `repo_tools`, `resolve_inside`, `KNOWN_TOOLS` |
 | `tool_loop.py` | Runs a model-driven tool conversation for one agent. | `run_tool_loop`, `ToolLoopResult`, `ToolCallRecord` |
 | `untrusted.py` | Marks resource text as data inside a prompt. | `wrap_untrusted`, `UNTRUSTED_NOTICE` |
 | `secret_store.py` | Encrypts the GitLab personal access token with Fernet and stores only the ciphertext in `credentials`. Keeps the key in the file at `settings.secret_key_path`. | `SecretStore`, `SecretStoreError` |
 | `__init__.py` | Empty. | None |
+
+Session filters cover resource resolution, upstream lookups, cache hits, tool
+traces and cost totals. See [ADR-0010](../../../docs/decisions/ADR-0010-course-workspaces.md).
+Chat uses at most three previous turns as context and eight passages as
+evidence. Embedding calls use `text-embedding-3-small` with 256 dimensions.
+They have their own cost purpose. Retrieval falls back to keyword ranking
+if the provider cannot embed. The answer model still needs to be available.
 
 ## A run moves through seven steps
 
@@ -53,9 +61,9 @@ This folder is the harness. It finds agents, runs them, validates and verifies t
 - The `ToolCall` table and `GET /api/runs/{run_id}/tool-calls`.
 - The LLM environment contract. All LLM traffic honors `LLM_BASE_URL` and `LLM_MODEL`.
 
-In the code, `client_kwargs` sends all traffic to `LLM_BASE_URL` when it is set. `Settings.model_for` picks `LLM_MODEL` unless a per-purpose override such as `LLM_MODEL_GENERATION` is set.
+`Settings.model_for` checks the per-purpose override, then `LLM_MODEL`, then the provider default. `LLM_BASE_URL` selects the Vertex-compatible mock with placeholder credentials.
 
-`docs/harness.md` allows one new archetype. Register the schema with `register_archetype` and a renderer with `registerArchetype()` in `frontend/src/archetypes/registry.tsx`.
+For a new output type, register the schema with `register_archetype` and a renderer with `registerArchetype()` in `frontend/src/archetypes/registry.tsx`.
 
 ## Know these before you change core
 
@@ -71,7 +79,7 @@ In the code, `client_kwargs` sends all traffic to `LLM_BASE_URL` when it is set.
 - `queue.py` uses two queues, `agents` for `worker.run_agent_job` and `ingestion` for `worker.ingest_resource_job`. Redis is the job broker only.
 - `enqueue` gives every job `job_timeout=settings.job_timeout_seconds` (default 900, env `JOB_TIMEOUT_SECONDS`) unless the caller passes its own `job_timeout`. An agent run (the tool loop, a `git pull`, inline upstream runs, and verification) can take longer than RQ's default of 180 seconds. RQ would then stop the job and `execute_run` would mark the run `failed`. The 900-second default gives the run room. Tests: `tests/unit/test_queue_timeout.py`.
 - `registry.py` skips modules whose names start with `_`, and `get_registry` caches the scan until `reset_registry` runs.
-- The `llm.py` docstring points at `tests/unit/conftest.py`, but that file does not exist. `FakeLlm` lives in `tests/conftest.py` and overrides `_call_api` and `_call_api_tools`.
+- `FakeLlm` lives in `tests/conftest.py` and overrides `_call_api` and `_call_api_tools`.
 
 ## The ingestion subfolder has its own README
 

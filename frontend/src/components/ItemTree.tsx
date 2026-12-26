@@ -1,3 +1,4 @@
+import { File, Folder } from "lucide-react";
 import { useMemo, useState } from "react";
 import type { ResourceItem } from "../lib/api";
 import { TagChips } from "./TagChips";
@@ -55,132 +56,60 @@ function sharedTags(items: ResourceItem[]): string[] {
   return items[0].tags.filter((t) => items.every((i) => i.tags.includes(t)));
 }
 
-function FileRow({
-  item,
-  depth,
-  vocabulary,
-  onSaveTags,
-}: {
-  item: ResourceItem;
-  depth: number;
-  vocabulary: string[];
-  onSaveTags: (itemId: number, tags: string[]) => void;
-}) {
-  return (
-    <li
-      className="flex flex-wrap items-center gap-2 py-0.5"
-      style={{ paddingLeft: depth * 16 }}
-    >
-      <span className="font-mono text-xs text-slate-500 dark:text-slate-400">
-        {item.path.split("/").pop()}
-      </span>
-      <TagChips
-        tags={item.tags}
-        vocabulary={vocabulary}
-        onChange={(tags) => onSaveTags(item.id, tags)}
-      />
-    </li>
-  );
-}
-
-function DirNode({
-  dir,
-  depth,
-  vocabulary,
-  onSaveTags,
-  onBulkTags,
-}: {
-  dir: TreeDir;
-  depth: number;
-  vocabulary: string[];
-  onSaveTags: (itemId: number, tags: string[]) => void;
-  onBulkTags: (pathPrefix: string, tags: string[]) => void;
-}) {
-  const [open, setOpen] = useState(false);
-  const all = descendants(dir);
-  return (
-    <li>
-      <div
-        className="flex flex-wrap items-center gap-2 py-0.5"
-        style={{ paddingLeft: depth * 16 }}
-      >
-        <button
-          onClick={() => setOpen((o) => !o)}
-          className="text-slate-400 hover:text-slate-600 dark:text-slate-500 dark:hover:text-slate-300"
-        >
-          {open ? "▾" : "▸"}
-        </button>
-        <span className="text-xs font-medium">{dir.name}/</span>
-        <span className="text-xs text-slate-400 dark:text-slate-500">
-          {all.length} file{all.length === 1 ? "" : "s"}
-        </span>
-        {/* Shared tags of every descendant; saving tags the whole folder. */}
-        <TagChips
-          tags={sharedTags(all)}
-          vocabulary={vocabulary}
-          onChange={(tags) => onBulkTags(dir.path, tags)}
-        />
-      </div>
-      {open && (
-        <ul>
-          {dir.dirs.map((child) => (
-            <DirNode
-              key={child.path}
-              dir={child}
-              depth={depth + 1}
-              vocabulary={vocabulary}
-              onSaveTags={onSaveTags}
-              onBulkTags={onBulkTags}
-            />
-          ))}
-          {dir.files.map((item) => (
-            <FileRow
-              key={item.id}
-              item={item}
-              depth={depth + 1}
-              vocabulary={vocabulary}
-              onSaveTags={onSaveTags}
-            />
-          ))}
-        </ul>
-      )}
-    </li>
-  );
-}
-
-export function ItemTree({
-  items,
-  vocabulary,
-  onSaveTags,
-  onBulkTags,
-}: {
+type Props = {
   items: ResourceItem[];
   vocabulary: string[];
-  onSaveTags: (itemId: number, tags: string[]) => void;
+  onSaveTags: (id: number, tags: string[]) => void;
   onBulkTags: (pathPrefix: string, tags: string[]) => void;
-}) {
-  const root = useMemo(() => buildTree(items), [items]);
+};
+
+function Branch({ dir, actions }: { dir: TreeDir; actions: Props }) {
   return (
-    <ul>
-      {root.dirs.map((dir) => (
-        <DirNode
-          key={dir.path}
-          dir={dir}
-          depth={0}
-          vocabulary={vocabulary}
-          onSaveTags={onSaveTags}
-          onBulkTags={onBulkTags}
-        />
+    <ul className="tree">
+      {dir.dirs.map((child) => (
+        <Directory key={child.path} dir={child} actions={actions} />
       ))}
-      {root.files.map((item) => (
-        <FileRow
-          key={item.id}
-          item={item}
-          depth={0}
-          vocabulary={vocabulary}
-          onSaveTags={onSaveTags}
-        />
+      {dir.files.map((file) => (
+        <li key={file.id}>
+          <div className="row">
+            <File size={15} />
+            {file.path.split("/").pop()}
+            <TagChips
+              tags={file.tags}
+              vocabulary={actions.vocabulary}
+              onChange={(tags) => actions.onSaveTags(file.id, tags)}
+            />
+          </div>
+        </li>
       ))}
     </ul>
   );
+}
+function Directory({ dir, actions }: { dir: TreeDir; actions: Props }) {
+  const [open, setOpen] = useState(false);
+  const children = descendants(dir);
+  return (
+    <li>
+      <div className="row">
+        <button
+          className="textlink"
+          aria-expanded={open}
+          onClick={() => setOpen(!open)}
+        >
+          <Folder />
+          {dir.name} · {children.length}
+        </button>
+        <TagChips
+          vocabulary={actions.vocabulary}
+          tags={sharedTags(children)}
+          onChange={(tags) => actions.onBulkTags(dir.path, tags)}
+        />
+      </div>
+      {open && <Branch dir={dir} actions={actions} />}
+    </li>
+  );
+}
+export function ItemTree(props: Props) {
+  const tree = useMemo(() => buildTree(props.items), [props.items]);
+  return <Branch dir={tree} actions={props} />;
 }

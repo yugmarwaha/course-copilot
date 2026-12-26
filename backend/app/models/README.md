@@ -6,10 +6,22 @@ uses typed `Mapped[...]` columns. The models do not create tables. The Alembic
 migrations in `app/migrations/versions/` create them, and `app/main.py` runs
 `alembic upgrade head` at startup unless `app_env` is `test`.
 
-## Ten models cover resources, runs, cost, and student features
+## Data ownership
+
+`Course` and `Credential` are global. The remaining models inherit
+`CourseScoped` and carry a non-null, indexed `course_id`. A session has
+one owner throughout its lifetime. The API checks the course exists before
+a handler runs. Jobs and MCP set the owner independently.
+
+## Model directory
 
 | Model | Table | What one row is | Key relationships |
 |---|---|---|---|
+| `Course` | `courses` | Course name and color | Shared switcher catalog |
+| `StudyTask` | `study_tasks` | Manual task, study session or imported assignment | Unique external ID per course |
+| `Flashcard` | `flashcards` | Front, back, next review day, interval and count | One course |
+| `ChatTurn` | `chat_turns` | Question, answer and cited excerpts | One course |
+| `PassageVector` | `passage_vectors` | Cached embedding keyed by item and text digest | Removed with the resource item |
 | `Resource` | `resources` | A file, URL, or repo that the user added, or one that the app found by crawling | `items` (`ResourceItem`). `discovered_from_id` points at another `Resource`. |
 | `ResourceItem` | `resource_items` | One unit of content that agents read and cite. A `file` or `url` resource has one item. A `repo` resource has one item per file or subfolder. | `resource_id` points at `Resource`. `tag_rows` (`ResourceItemTag`). |
 | `ResourceItemTag` | `resource_item_tags` | One tag on one item | `resource_item_id` points at `ResourceItem`. The pair (`resource_item_id`, `tag`) is unique. |
@@ -37,22 +49,22 @@ Migration `001` creates every table except `tool_calls`. Migration `002` adds `t
 - `ResourceItem.content_hash` is a string of up to 64 characters. The fingerprint uses it. `content_text` is empty for `project-code` items, which keep git evidence in `meta`. On MySQL, `content_text` uses `Text(2**24)`.
 - `ResourceItem.meta` is a JSON object of metadata that the classifier extracts and the user can edit, such as a lecture number or a date. Its default is `{}`.
 - `ResourceItemTag` does not record whether the classifier or the user added a tag. `ResourceItem.tags` returns the sorted tag strings.
-- `LlmCall` has one row per LLM call, with `purpose` (`classification`, `generation`, or `verification`), `model`, `input_tokens`, `output_tokens`, and `cost_usd`. Calls inside a run set `agent_run_id`. Calls during ingestion set `resource_id`.
+- `LlmCall` has one row per LLM call, with `purpose` (`classification`, `generation`, `verification` or `embedding`), `model`, `input_tokens`, `output_tokens`, and `cost_usd`. Calls inside a run set `agent_run_id`. Calls during ingestion set `resource_id`.
 - `ToolCall` has one row per requested call, with `step`, `name`, `args` (JSON), `status`, and `result_preview`. A refused call also gets a row. The UI shows `result_preview`, so the row must not hold a secret.
 
 ## Credential and quiz tables
 
 - `credentials` (`Credential`) is written by `SecretStore` in `app/core/secret_store.py`. The columns are `id`, `credential_ref` (unique), `encrypted_value` (`LargeBinary`, nullable), `created_at`, and `updated_at`. `SecretStore.save` stores the Fernet ciphertext in `encrypted_value` and adds no columns. Fernet keeps its own nonce inside the ciphertext, and the key lives in a file outside the database. The table must hold ciphertext only.
-- `quiz_attempts` (`QuizAttempt`) stores quiz attempts from the Quiz page. The columns are `id`, `raw_request`, `resolved_scope` (JSON), `agent_run_id`, `score`, `created_at`, and `completed_at`.
-- `quiz_attempt_questions` (`QuizAttemptQuestion`) stores each question in an attempt. The columns are `id`, `quiz_attempt_id`, `question_payload` (the `qa_item` payload as the app presented it), `topic`, `student_answer_index`, and `is_correct`. The `topic` column lets a later feature group results by topic.
+- `quiz_attempts` (`QuizAttempt`) stores quiz attempts from the Quiz page. The columns are `id`, `course_id`, `raw_request`, `resolved_scope` (JSON), `agent_run_id`, `score`, `created_at`, and `completed_at`.
+- `quiz_attempt_questions` (`QuizAttemptQuestion`) stores each question in an attempt. The columns are `id`, `course_id`, `quiz_attempt_id`, `question_payload` (the `qa_item` payload as the app presented it), `topic`, `student_answer_index`, and `is_correct`. The `topic` column feeds the study planner and quiz accuracy breakdown.
 
 `app/routers/quiz.py` and `tests/integration/test_quiz_api.py` import `QuizAttempt` and `QuizAttemptQuestion`. The router fills `resolved_scope` with the quiz agent's `quiz_scope` plus `dropped_notes`, and sets `agent_run_id` to the run that holds the questions. `app/core/secret_store.py`, `tests/unit/test_secret_store_encryption.py`, and `tests/integration/test_credentials_api.py` import `Credential`.
 
 ## Know these before you change a model
 
-- A model change needs a new migration file in `app/migrations/versions/`. The existing files use sequential ids (`001`, `002`), and each sets `down_revision` to the previous id.
-- Tests do not run migrations. The `db` fixture in `tests/conftest.py` calls `Base.metadata.create_all` on in-memory SQLite. A model change without a migration can pass the tests and still fail on MySQL.
-- Python-side `default=` values do not reach the database. The migrations declare those columns `NOT NULL` with no server default. Only the `created_at` and `updated_at` columns have a server default (`func.now()`).
+- A model change needs a new migration file in `app/migrations/versions/`. The existing files use sequential ids (`001` through `004`), and each sets `down_revision` to the previous id.
+- The course migration test upgrades a populated SQLite schema. The `db` fixture in `tests/conftest.py` calls `Base.metadata.create_all` on in-memory SQLite. A model change without a migration can pass the tests and still fail on MySQL.
+- Python-side `default=` values do not reach the database. Timestamp columns use `func.now()`. Revision 003 also uses a course ID default of 1 for legacy rows.
 - `app/migrations/env.py` imports models from `app.models`. Importing that package runs `__init__.py`, which registers every model. A new model module must be imported in `__init__.py` and listed in `__all__`.
 - Delete behavior has two layers. The ORM cascades `all, delete-orphan` from `Resource` to `ResourceItem` to `ResourceItemTag`, from `AgentRun` to `OutputItem`, and from `QuizAttempt` to `QuizAttemptQuestion`. The foreign keys use `ondelete="CASCADE"` for child rows, including `tool_calls`, and `ondelete="SET NULL"` for optional links. `tests/conftest.py` does not enable SQLite foreign keys, so `ondelete` rules do not run in tests.
 - `ToolCall` has no ORM relationship on `AgentRun`. Deleting a run through the ORM relies on the database `CASCADE` to remove its tool calls.

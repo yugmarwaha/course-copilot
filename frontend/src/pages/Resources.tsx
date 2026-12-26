@@ -1,337 +1,444 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { api, type Resource } from "../lib/api";
+import { usePolling } from "../lib/usePolling";
+import { useCallback, useMemo, useEffect, useRef, useState } from "react";
+import {
+  ChevronDown,
+  FileText,
+  FolderOpen,
+  GitBranch,
+  Link2,
+  RefreshCw,
+  Search,
+  Trash2,
+  X,
+  UploadCloud,
+} from "lucide-react";
+import { api, errorDetail, type Resource } from "../lib/api";
 import { ItemTree } from "../components/ItemTree";
 import { TagChips } from "../components/TagChips";
-
-const statusStyles: Record<string, string> = {
-  pending: "bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400",
-  ingesting: "bg-blue-100 dark:bg-blue-900/50 text-blue-700 dark:text-blue-300",
-  ready: "bg-emerald-100 dark:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300",
-  error: "bg-red-100 dark:bg-red-900/50 text-red-700 dark:text-red-300",
-};
-
+import { Notice } from "./Study";
+const modes = [
+  ["file", "Files", FileText],
+  ["url", "Web link", Link2],
+  ["repo", "Repository", GitBranch],
+] as const;
+type Mode = (typeof modes)[number][0];
 export function Resources() {
-  const [resources, setResources] = useState<Resource[]>([]);
-  const [vocabulary, setVocabulary] = useState<string[]>([]);
+  const [mode, select] = useState<Mode>("file");
+  const [rows, setRows] = useState<Resource[]>([]);
+  const [tags, setTags] = useState<string[]>([]);
+  const [title, setTitle] = useState(""),
+    [url, setUrl] = useState(""),
+    [query, setQuery] = useState("");
+  const [token, setToken] = useState(""),
+    [saved, setSaved] = useState(false),
+    [restricted, setRestricted] = useState(false);
+  const [error, setError] = useState(""),
+    [busy, setBusy] = useState(false),
+    [drag, setDrag] = useState(false);
+  const file = useRef<HTMLInputElement>(null),
+    folder = useRef<HTMLInputElement>(null);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
   const [expanded, setExpanded] = useState<Set<number>>(new Set());
-  const [form, setForm] = useState({ kind: "url", locator: "", title: "" });
-  const [privateRepo, setPrivateRepo] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [tokenSaved, setTokenSaved] = useState<boolean | null>(null);
-  const [tokenInput, setTokenInput] = useState("");
-  const [tokenMessage, setTokenMessage] = useState<string | null>(null);
-  const filePicker = useRef<HTMLInputElement>(null);
-  const folderPicker = useRef<HTMLInputElement>(null);
-
-  const refresh = useCallback(async () => {
+  const latest = useRef(0);
+  const load = useCallback(async () => {
+    const version = ++latest.current;
     try {
-      setResources(await api.resources());
+      const next = await api.resources();
+      if (version === latest.current) {
+        setRows(next);
+        setLoadError("");
+      }
     } catch (e) {
-      setError(String(e));
+      if (version === latest.current) setLoadError(errorDetail(e));
+    } finally {
+      if (version === latest.current) setLoading(false);
     }
   }, []);
-
   useEffect(() => {
-    api.tags().then(setVocabulary).catch(() => {});
-    api
-      .credentialStatus("gitlab-pat")
-      .then((status) => setTokenSaved(status.saved))
-      .catch(() => {});
-    refresh();
-    const timer = setInterval(refresh, 5000);
-    return () => clearInterval(timer);
-  }, [refresh]);
-
-  async function add() {
-    if (!form.locator.trim()) return;
+    Promise.all([
+      api.tags().then(setTags),
+      api.credentialStatus("gitlab-pat").then((r) => setSaved(r.saved)),
+      load(),
+    ]).catch((e) => setError(errorDetail(e)));
+  }, [load]);
+  usePolling(
+    load,
+    rows.some((r) => ["pending", "ingesting"].includes(r.ingest_status))
+      ? 1500
+      : 5000,
+  );
+  async function act(work: () => Promise<unknown>) {
+    setBusy(true);
+    setError("");
     try {
-      await api.createResource({
-        ...form,
-        locator: form.locator.trim(),
-        // A private repo is fetched with the stored PAT via SecretStore; a
-        // public repo is cloned anonymously and needs no credential.
-        credential_ref:
-          form.kind === "repo" && privateRepo ? "gitlab-pat" : undefined,
-      });
-      setForm({ ...form, locator: "", title: "" });
-      setError(null);
-      refresh();
+      await work();
+      await load();
     } catch (e) {
-      setError(String(e));
-    }
-  }
-
-  async function saveToken() {
-    try {
-      await api.saveCredential("gitlab-pat", tokenInput);
-      setTokenInput("");
-      setTokenSaved(true);
-      setTokenMessage("Token saved. Re-ingest any private repo that failed.");
-    } catch (e) {
-      setTokenMessage(String(e));
-    }
-  }
-
-  async function upload(fileList: FileList | null) {
-    if (!fileList || fileList.length === 0) return;
-    try {
-      await api.uploadResource(Array.from(fileList), form.title);
-      setForm({ ...form, title: "" });
-      setError(null);
-      refresh();
-    } catch (e) {
-      setError(String(e));
+      setError(errorDetail(e));
     } finally {
-      if (filePicker.current) filePicker.current.value = "";
-      if (folderPicker.current) folderPicker.current.value = "";
+      setBusy(false);
     }
   }
-
-  async function saveTags(itemId: number, tags: string[]) {
-    await api.updateItemTags(itemId, tags);
-    refresh();
-  }
-
-  function toggle(id: number) {
-    setExpanded((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
+  async function upload(files: FileList | null) {
+    if (!files?.length || busy) return;
+    const items = Array.from(files);
+    await act(async () => {
+      await api.uploadResource(items, title);
+      setTitle("");
     });
+    if (file.current) file.current.value = "";
+    if (folder.current) folder.current.value = "";
   }
-
+  const needle = query.trim().toLocaleLowerCase();
+  const index = useMemo(
+    () =>
+      rows.map((r) =>
+        [
+          r.title,
+          r.locator,
+          ...r.items.flatMap((i) => [i.path, i.title, ...i.tags]),
+        ]
+          .join(" ")
+          .toLocaleLowerCase(),
+      ),
+    [rows],
+  );
+  const filtered = needle
+    ? rows.filter((_, i) => index[i].includes(needle))
+    : rows;
+  const count = rows.reduce((n, r) => n + r.items.length, 0);
   return (
-    <div className="space-y-6">
-      <h1 className="text-2xl font-semibold">Resources</h1>
-
-      <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 shadow-sm">
-        <h2 className="mb-2 font-semibold">Add a resource</h2>
-        <div className="flex flex-wrap gap-2">
-          <select
-            className="rounded border border-slate-300 dark:border-slate-600 dark:bg-slate-800 px-2 py-1.5 text-sm"
-            value={form.kind}
-            onChange={(e) => setForm({ ...form, kind: e.target.value })}
-          >
-            <option value="url">URL (schedule, syllabus, reading…)</option>
-            <option value="file">Local file (notes, PDF…)</option>
-            <option value="repo">GitLab repo</option>
-          </select>
-          {form.kind !== "file" && (
-            <input
-              className="min-w-64 flex-1 rounded border border-slate-300 dark:border-slate-600 dark:bg-slate-800 px-2 py-1.5 text-sm"
-              placeholder={
-                form.kind === "url"
-                  ? "https://…"
-                  : "https://gitlab.com/you/notes.git"
-              }
-              value={form.locator}
-              onChange={(e) => setForm({ ...form, locator: e.target.value })}
-            />
-          )}
-          <input
-            className="rounded border border-slate-300 dark:border-slate-600 dark:bg-slate-800 px-2 py-1.5 text-sm"
-            placeholder="title (optional)"
-            value={form.title}
-            onChange={(e) => setForm({ ...form, title: e.target.value })}
-          />
-          {form.kind === "file" ? (
+    <div className="stack">
+      <div className="between">
+        <h1>Resources</h1>
+        <small>
+          {!loading && (
             <>
-              <input
-                ref={filePicker}
-                type="file"
-                multiple
-                className="hidden"
-                onChange={(e) => upload(e.target.files)}
-              />
-              <input
-                ref={folderPicker}
-                type="file"
-                className="hidden"
-                // Non-standard but universally supported attribute enabling
-                // whole-directory selection.
-                {...({ webkitdirectory: "" } as Record<string, string>)}
-                onChange={(e) => upload(e.target.files)}
-              />
-              <button
-                onClick={() => filePicker.current?.click()}
-                className="rounded bg-blue-600 px-4 py-1.5 text-sm text-white hover:bg-blue-700"
-              >
-                Choose file(s)…
-              </button>
-              <button
-                onClick={() => folderPicker.current?.click()}
-                className="rounded bg-blue-600 px-4 py-1.5 text-sm text-white hover:bg-blue-700"
-              >
-                Choose folder…
-              </button>
+              {rows.length} {rows.length === 1 ? "source" : "sources"} · {count}{" "}
+              {count === 1 ? "item" : "items"}
             </>
-          ) : (
-            <button
-              onClick={add}
-              className="rounded bg-blue-600 px-4 py-1.5 text-sm text-white hover:bg-blue-700"
-            >
-              Add
-            </button>
           )}
+        </small>
+      </div>
+      <section className="panel stack">
+        <div className="segments">
+          {modes.map(([id, label, Icon]) => (
+            <button
+              key={id}
+              aria-pressed={id === mode}
+              onClick={() => {
+                select(id);
+                setUrl("");
+                setError("");
+              }}
+            >
+              <Icon />
+              {label}
+            </button>
+          ))}
         </div>
-        {form.kind === "file" && (
-          <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
-            Picked files are uploaded into the app as a snapshot; a folder
-            becomes one resource with a taggable item per file. Re-ingest
-            re-reads the uploaded snapshot — if you edit the originals,
-            upload again. Advanced: files already mounted into the
-            containers (e.g. /data/sample_resources/…) can also be added by
-            path via the API; for those, re-ingest picks up live edits.
-          </p>
-        )}
-        {form.kind === "repo" && (
-          <label className="mt-2 flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
+        {mode === "file" ? (
+          <>
             <input
-              type="checkbox"
-              checked={privateRepo}
-              onChange={(e) => setPrivateRepo(e.target.checked)}
+              ref={file}
+              type="file"
+              hidden
+              multiple
+              onChange={(e) => upload(e.target.files)}
             />
-            Private repo (fetched with your GitLab PAT via SecretStore)
-          </label>
-        )}
-        {form.kind === "repo" && privateRepo && (
-          <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
-            <span
-              className={
-                tokenSaved
-                  ? "text-emerald-700 dark:text-emerald-300"
-                  : "text-amber-700 dark:text-amber-300"
+            <input
+              ref={folder}
+              type="file"
+              hidden
+              multiple
+              {...{ webkitdirectory: "" }}
+              onChange={(e) => upload(e.target.files)}
+            />
+            <div
+              className={"drop " + (drag ? "hover" : "")}
+              onDragOver={(e) => {
+                e.preventDefault();
+                setDrag(true);
+              }}
+              onDragLeave={() => setDrag(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setDrag(false);
+                upload(e.dataTransfer.files);
+              }}
+            >
+              <UploadCloud size={32} strokeWidth={1.4} />
+              <h2>Drop course files here</h2>
+              <small>
+                PDF, Markdown, text, CSV or JSON. Pick a folder to keep its
+                structure.
+              </small>
+              <div className="row">
+                <button
+                  className="primary"
+                  disabled={busy}
+                  onClick={() => file.current?.click()}
+                >
+                  Browse files
+                </button>
+                <button
+                  className="secondary"
+                  disabled={busy}
+                  onClick={() => folder.current?.click()}
+                >
+                  <FolderOpen />
+                  Choose folder
+                </button>
+              </div>
+            </div>
+            <input
+              className="field"
+              value={title}
+              aria-label="Upload title"
+              placeholder="Optional title for your upload"
+              onChange={(e) => setTitle(e.target.value)}
+            />
+          </>
+        ) : (
+          <form
+            className="stack"
+            onSubmit={(e) => {
+              e.preventDefault();
+              act(async () => {
+                await api.createResource({
+                  kind: mode,
+                  title,
+                  locator: url.trim(),
+                  credential_ref:
+                    mode === "repo" && restricted ? "gitlab-pat" : undefined,
+                });
+                setUrl("");
+                setTitle("");
+              });
+            }}
+          >
+            <div className="formpair">
+              <label>
+                {mode === "url" ? "Page URL" : "GitLab clone URL"}
+                <input
+                  className="field"
+                  type="url"
+                  required
+                  placeholder={
+                    mode === "url" ? "https://…" : "https://gitlab.com/…"
+                  }
+                  value={url}
+                  onChange={(e) => setUrl(e.target.value)}
+                />
+              </label>
+              <label>
+                Title
+                <input
+                  className="field"
+                  placeholder="Optional"
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                />
+              </label>
+            </div>
+            {mode === "repo" ? (
+              <>
+                <label className="row">
+                  <input
+                    type="checkbox"
+                    checked={restricted}
+                    onChange={() => setRestricted(!restricted)}
+                  />
+                  Private repository
+                </label>
+                {restricted && (
+                  <div className="stack">
+                    <small>
+                      {saved
+                        ? "GitLab token saved."
+                        : "A read_repository token is required."}{" "}
+                      This encrypted credential is shared across courses.
+                    </small>
+                    <div className="row">
+                      <input
+                        type="password"
+                        className="field grow basis-40"
+                        aria-label="GitLab token"
+                        autoComplete="off"
+                        value={token}
+                        onChange={(e) => setToken(e.target.value)}
+                        placeholder="Personal access token"
+                      />
+                      <button
+                        type="button"
+                        className="secondary"
+                        disabled={busy || !token.trim()}
+                        onClick={() =>
+                          act(async () => {
+                            await api.saveCredential("gitlab-pat", token);
+                            setToken("");
+                            setSaved(true);
+                          })
+                        }
+                      >
+                        {saved ? "Replace token" : "Save token"}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </>
+            ) : (
+              <small>
+                Schedule and syllabus pages can also bring in linked readings,
+                videos and project details.
+              </small>
+            )}
+            <button
+              className="primary self-start"
+              disabled={
+                busy || !url.trim() || (mode === "repo" && restricted && !saved)
               }
             >
-              {tokenSaved === null
-                ? "Checking for a saved GitLab token…"
-                : tokenSaved
-                  ? "GitLab token saved (encrypted)."
-                  : "No GitLab token saved yet."}
-            </span>
-            <input
-              type="password"
-              autoComplete="off"
-              className="min-w-56 rounded border border-slate-300 dark:border-slate-600 dark:bg-slate-800 px-2 py-1"
-              placeholder={tokenSaved ? "Paste a new token to replace it" : "GitLab token (read_repository scope)"}
-              value={tokenInput}
-              onChange={(e) => setTokenInput(e.target.value)}
-            />
-            <button
-              onClick={saveToken}
-              disabled={!tokenInput.trim()}
-              className="rounded bg-blue-600 px-3 py-1 text-white hover:bg-blue-700 disabled:opacity-50"
-            >
-              {tokenSaved ? "Replace token" : "Save token"}
+              Add {mode === "repo" ? "repository" : "link"}
             </button>
-            {tokenMessage && (
-              <span className="text-slate-600 dark:text-slate-300">{tokenMessage}</span>
-            )}
-          </div>
+          </form>
         )}
-        {error && <p className="mt-2 text-xs text-red-600 dark:text-red-400">{error}</p>}
+        <Notice text={error} />
+        {busy && <small role="status">Updating resources…</small>}
       </section>
-
-      <section className="space-y-3">
-        {resources.map((resource) => (
-          <div
-            key={resource.id}
-            className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 shadow-sm"
-          >
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                onClick={() => toggle(resource.id)}
-                className="text-slate-400 dark:text-slate-500 hover:text-slate-600 dark:hover:text-slate-300"
-              >
-                {expanded.has(resource.id) ? "▾" : "▸"}
+      <div className="between">
+        <h2>Course library</h2>
+        {rows.length > 0 && (
+          <div className="searchbox">
+            <Search size={16} />
+            <input
+              aria-label="Search library"
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  e.stopPropagation();
+                  setQuery("");
+                }
+              }}
+              placeholder="Search titles and tags"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+            {query && (
+              <button aria-label="Clear search" onClick={() => setQuery("")}>
+                <X size={16} />
               </button>
-              <span className="rounded bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 text-xs uppercase text-slate-500 dark:text-slate-400">
-                {resource.kind}
-              </span>
-              <span className="font-medium">
-                {resource.title || resource.locator}
-              </span>
-              <span
-                className={`rounded-full px-2 py-0.5 text-xs ${
-                  statusStyles[resource.ingest_status] ?? ""
-                }`}
-              >
-                {resource.ingest_status}
-              </span>
-              {resource.discovered_from_id !== null && (
-                <span
-                  className="rounded-full bg-purple-100 dark:bg-purple-900/50 px-2 py-0.5 text-xs text-purple-700 dark:text-purple-300"
-                  title={`Auto-discovered by crawling resource #${resource.discovered_from_id}`}
-                >
-                  discovered
-                </span>
-              )}
-              <span className="ml-auto flex gap-2">
-                <button
-                  onClick={() => api.reingestResource(resource.id).then(refresh)}
-                  className="text-xs text-slate-400 dark:text-slate-500 hover:text-slate-600 dark:hover:text-slate-300"
-                >
-                  re-ingest
-                </button>
-                <button
-                  onClick={() => api.deleteResource(resource.id).then(refresh)}
-                  className="text-xs text-red-400 dark:text-red-500 hover:text-red-600 dark:hover:text-red-400"
-                >
-                  delete
-                </button>
-              </span>
-            </div>
-            <div className="mt-1 truncate text-xs text-slate-400 dark:text-slate-500">
-              {resource.locator}
-            </div>
-            {resource.ingest_error && (
-              <div className="mt-2 rounded border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/40 p-2 text-xs text-red-700 dark:text-red-300">
-                {resource.ingest_error}
-              </div>
-            )}
-
-            {/* Single-item resources show tags inline; repos expand to a
-                per-file list (repo resources are tagged per file/subfolder). */}
-            {resource.items.length === 1 && (
-              <div className="mt-2">
-                <TagChips
-                  tags={resource.items[0].tags}
-                  vocabulary={vocabulary}
-                  onChange={(tags) => saveTags(resource.items[0].id, tags)}
-                />
-              </div>
-            )}
-            {expanded.has(resource.id) && resource.items.length !== 1 && (
-              <div className="mt-3 max-h-96 overflow-y-auto border-t border-slate-100 dark:border-slate-800 pt-2">
-                {resource.items.length === 0 ? (
-                  <p className="text-xs text-slate-400 dark:text-slate-500">no items yet</p>
-                ) : (
-                  <ItemTree
-                    items={resource.items}
-                    vocabulary={vocabulary}
-                    onSaveTags={saveTags}
-                    onBulkTags={(prefix, tags) =>
-                      api.bulkUpdateTags(resource.id, prefix, tags).then(refresh)
-                    }
-                  />
-                )}
-              </div>
-            )}
-            {expanded.has(resource.id) && resource.items.length === 1 && (
-              <pre className="mt-3 max-h-40 overflow-auto whitespace-pre-wrap border-t border-slate-100 dark:border-slate-800 pt-2 text-xs text-slate-500 dark:text-slate-400">
-                {resource.items[0].content_preview}
-              </pre>
             )}
           </div>
-        ))}
-        {resources.length === 0 && (
-          <p className="text-sm text-slate-400 dark:text-slate-500">
-            No resources yet. Add your course's schedule URL to get started —
-            the crawler will discover readings, videos, and project specs
-            from it automatically.
-          </p>
         )}
+      </div>
+      <Notice text={loadError} />
+      {needle && (
+        <small role="status">
+          {filtered.length} of {rows.length} sources
+        </small>
+      )}
+      <section className="panel library" aria-busy={loading}>
+        {loading && (
+          <div className="quiet" role="status">
+            Loading library…
+          </div>
+        )}
+        {!loading && !loadError && !filtered.length && (
+          <div className="quiet">
+            <FolderOpen />
+            <strong>
+              {rows.length ? "No matching materials" : "Your library is empty"}
+            </strong>
+            <small>
+              {rows.length
+                ? "Try a different title or tag."
+                : "Start with a syllabus or your first set of notes."}
+            </small>
+          </div>
+        )}
+        {filtered.map((r) => (
+          <article key={r.id}>
+            <details
+              open={expanded.has(r.id)}
+              onToggle={(event) => {
+                const open = event.currentTarget.open;
+                setExpanded((prev) => {
+                  if (prev.has(r.id) === open) return prev;
+                  const next = new Set(prev);
+                  if (open) next.add(r.id);
+                  else next.delete(r.id);
+                  return next;
+                });
+              }}
+            >
+              <summary>
+                <ChevronDown size={17} />
+                <span className="grow min-w-0">
+                  <strong>{r.title || r.locator}</strong>
+                  <small>
+                    {r.kind}
+                    {r.discovered_from_id ? " · Discovered" : ""} ·{" "}
+                    {r.items.length} {r.items.length === 1 ? "item" : "items"}
+                  </small>
+                </span>
+                <span className="badge" data-state={r.ingest_status}>
+                  {r.ingest_status}
+                </span>
+              </summary>
+              {expanded.has(r.id) && (
+                <div className="stack">
+                  <small>{r.locator}</small>
+                  {r.items.length === 1 ? (
+                    <>
+                      <TagChips
+                        vocabulary={tags}
+                        tags={r.items[0].tags}
+                        onChange={(t) =>
+                          act(() => api.updateItemTags(r.items[0].id, t))
+                        }
+                      />
+                      <p className="excerpt">{r.items[0].content_preview}</p>
+                    </>
+                  ) : (
+                    <ItemTree
+                      items={r.items}
+                      vocabulary={tags}
+                      onSaveTags={(id, t) =>
+                        act(() => api.updateItemTags(id, t))
+                      }
+                      onBulkTags={(prefix, t) =>
+                        act(() => api.bulkUpdateTags(r.id, prefix, t))
+                      }
+                    />
+                  )}
+                  <div className="row">
+                    <button
+                      className="secondary"
+                      disabled={busy}
+                      onClick={() => act(() => api.reingestResource(r.id))}
+                    >
+                      <RefreshCw />
+                      Reprocess
+                    </button>
+                    <button
+                      className="textlink danger"
+                      disabled={busy}
+                      onClick={() => {
+                        if (confirm("Remove this source from the course?"))
+                          act(() => api.deleteResource(r.id));
+                      }}
+                    >
+                      <Trash2 />
+                      Remove
+                    </button>
+                  </div>
+                </div>
+              )}
+            </details>
+            {r.ingest_error && <Notice text={r.ingest_error} />}
+          </article>
+        ))}
       </section>
     </div>
   );

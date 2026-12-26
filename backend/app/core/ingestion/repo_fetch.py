@@ -62,11 +62,13 @@ def clone_or_pull(db: Session, repo_url: str, credential_ref: str | None) -> Pat
     """Clone the repo (or pull if already cloned); returns the local path.
 
     `credential_ref=None` means a public repo — cloned anonymously, no
-    SecretStore involved. With a credential_ref, this raises
-    NotImplementedError until SecretStore is implemented.
+    SecretStore involved. Private repositories use the stored credential.
     """
     token = SecretStore(db).get(credential_ref) if credential_ref else None
     dest = local_clone_path(repo_url)
+    course_id = db.info.get("course_id", 1)
+    if course_id != 1:
+        dest = dest.parent / f"course-{course_id}" / dest.name
     # Remembered so a timed-out clone (not a pull) can be cleaned up below.
     cloning = not (dest / ".git").exists()
     if (dest / ".git").exists():

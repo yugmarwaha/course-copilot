@@ -13,7 +13,7 @@ from app.schemas.api import CredentialSave, CredentialStatus
 
 router = APIRouter(prefix="/api", tags=["credentials"])
 
-# One account-scoped GitLab PAT covers every repo (T4).
+# One account-scoped GitLab PAT covers every repo.
 SUPPORTED_REFS = {"gitlab-pat"}
 
 

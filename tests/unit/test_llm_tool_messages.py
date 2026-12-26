@@ -67,7 +67,10 @@ class FakeModels:
         return self.response
 
 
-def test_model_turn_keeps_the_signature_of_each_function_call():
+def test_model_turn_keeps_the_signature_of_each_function_call(monkeypatch):
+    from app.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "llm_provider", "gemini")
     signed = types.Part(
         function_call=types.FunctionCall(name="git_log", args={"n": 10}),
         thought_signature=SIGNATURE,

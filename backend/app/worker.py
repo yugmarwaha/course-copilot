@@ -12,9 +12,11 @@ _llm = LlmClient()
 
 def run_agent_job(run_id: int) -> None:
     from app.core.orchestrator import execute_run
-    from app.database import SessionLocal
+    from app.database import job_session
 
-    db = SessionLocal()
+    from app.models import AgentRun
+
+    db = job_session(AgentRun, run_id)
     try:
         execute_run(db, _llm, run_id)
     finally:
@@ -23,9 +25,11 @@ def run_agent_job(run_id: int) -> None:
 
 def ingest_resource_job(resource_id: int) -> None:
     from app.core.ingestion.service import ingest_resource
-    from app.database import SessionLocal
+    from app.database import job_session
 
-    db = SessionLocal()
+    from app.models import Resource
+
+    db = job_session(Resource, resource_id)
     try:
         ingest_resource(db, _llm, resource_id)
     finally:

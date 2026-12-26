@@ -6,8 +6,8 @@ from pathlib import Path, PurePosixPath
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
-from sqlalchemy import select
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy import select, func
+from sqlalchemy.orm import Session
 
 from app.config import TAG_VOCABULARY, get_settings
 from app.core.orchestrator import resource_change_event
@@ -20,6 +20,7 @@ from app.schemas.api import (
     ResourceOut,
     ResourceUpdate,
 )
+from app.core.read_cache import snapshot
 from app.database import get_db
 
 router = APIRouter(prefix="/api", tags=["resources"])
@@ -42,19 +43,7 @@ def _reject_login_in_url(locator: str) -> None:
 
 
 def _resource_out(resource: Resource) -> ResourceOut:
-    out = ResourceOut.model_validate(resource)
-    out.items = [
-        ResourceItemOut(
-            id=item.id,
-            path=item.path,
-            title=item.title,
-            tags=item.tags,
-            meta=item.meta or {},
-            content_preview=item.content_text[:300],
-        )
-        for item in resource.items
-    ]
-    return out
+    return ResourceOut.model_validate(resource)
 
 
 @router.get("/tags")
@@ -62,14 +51,58 @@ def list_tags() -> list[str]:
     return TAG_VOCABULARY
 
 
-@router.get("/resources")
-def list_resources(db: Session = Depends(get_db)) -> list[ResourceOut]:
-    resources = db.scalars(
-        select(Resource)
-        .options(selectinload(Resource.items).selectinload(ResourceItem.tag_rows))
-        .order_by(Resource.id)
-    ).all()
-    return [_resource_out(r) for r in resources]
+@router.get("/resources", response_model=list[ResourceOut])
+def list_resources(db: Session = Depends(get_db)):
+    return snapshot(db, "resources", list[ResourceOut], lambda: _list_resources(db))
+
+
+def _list_resources(db: Session):
+    # Keep previews separate from tags so multiple tags never duplicate text.
+    r, i, t = Resource, ResourceItem, ResourceItemTag
+    resources = {
+        row.id: ResourceOut(**row._mapping)
+        for row in db.execute(
+            select(
+                r.id,
+                r.kind,
+                r.locator,
+                r.title,
+                r.discovered_from_id,
+                r.credential_ref,
+                r.ingest_status,
+                r.ingest_error,
+                r.created_at,
+            ).order_by(r.id)
+        )
+    }
+    if not resources:
+        return []
+    tags = {}
+    for item_id, tag in db.execute(select(t.resource_item_id, t.tag)):
+        tags.setdefault(item_id, []).append(tag)
+    for row in db.execute(
+        select(
+            i.resource_id,
+            i.id,
+            i.path,
+            i.title,
+            i.meta,
+            func.substr(i.content_text, 1, 300).label("preview"),
+        ).order_by(i.id)
+    ):
+        resource = resources.get(row.resource_id)
+        if resource is not None:
+            resource.items.append(
+                ResourceItemOut(
+                    id=row.id,
+                    path=row.path,
+                    title=row.title,
+                    meta=row.meta or {},
+                    tags=sorted(tags.get(row.id, [])),
+                    content_preview=row.preview,
+                )
+            )
+    return list(resources.values())
 
 
 @router.post("/resources", status_code=201)
@@ -263,14 +296,7 @@ def update_item_tags(
     if changed:
         resource_change_event(db, changed)
 
-    return ResourceItemOut(
-        id=item.id,
-        path=item.path,
-        title=item.title,
-        tags=item.tags,
-        meta=item.meta or {},
-        content_preview=item.content_text[:300],
-    )
+    return ResourceItemOut.model_validate(item)
 
 
 @router.put("/resources/{resource_id}/bulk-tags")

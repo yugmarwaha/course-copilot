@@ -52,8 +52,12 @@ IN_FLIGHT_WINDOW = timedelta(minutes=30)
 # Tools: list_deadlines, get_agent_output, request_quiz
 # and @mcp.resource("copilot://agents/{agent_id}/output").
 
+
 # Tests replace these two with the test database and a fixed date.
-_open_session = SessionLocal
+def _open_session():
+    from app.config import get_settings
+
+    return SessionLocal(info={"course_id": get_settings().mcp_course_id})
 
 
 def _today() -> date:

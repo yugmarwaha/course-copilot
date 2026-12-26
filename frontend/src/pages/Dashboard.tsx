@@ -1,5 +1,30 @@
-import { useCallback, useEffect, useState } from "react";
-import { api, type DashboardCard } from "../lib/api";
+import { usePolling } from "../lib/usePolling";
+import { Link } from "react-router-dom";
+import {
+  ArrowUpRight,
+  ChevronRight,
+  Files,
+  ArrowRight,
+  Pencil,
+  Library,
+  Layers,
+  ListChecks,
+  CalendarDays,
+  MessageCircle,
+  Plus,
+} from "lucide-react";
+import { CalendarArt } from "../components/CalendarArt";
+import { today, useStudy, type Study, type Course } from "../lib/study";
+import { TaskList, Notice } from "./Study";
+import { useCallback, useRef, useState } from "react";
+import {
+  errorDetail,
+  api,
+  request,
+  type Agent,
+  type CostSummary,
+  type DashboardCard,
+} from "../lib/api";
 import { getRenderer, UnknownArchetype } from "../archetypes/registry";
 import { CostPanel } from "../components/CostPanel";
 
@@ -20,131 +45,288 @@ function inWeek(dateString: string, which: "this" | "next"): boolean {
   return date >= start && date < end;
 }
 
-export function Dashboard() {
+export function Dashboard({
+  course,
+  edit,
+}: {
+  course: Course;
+  edit: () => void;
+}) {
   const [cards, setCards] = useState<DashboardCard[]>([]);
+  const [runs, setRuns] = useState<Record<string, string>>({});
   const [week, setWeek] = useState<WeekFilter>("all");
   const [error, setError] = useState<string | null>(null);
 
-  const refresh = useCallback(async () => {
-    try {
-      setCards(await api.dashboard());
-      setError(null);
-    } catch (e) {
-      setError(String(e));
+  const [costs, setCosts] = useState<CostSummary>();
+  const latest = useRef(0);
+  const [sending, setSending] = useState<Set<string>>(new Set());
+  const load = useCallback(async () => {
+    const version = ++latest.current;
+    const fresh = await request<{
+      dashboard: DashboardCard[];
+      study: Study;
+      agents: Agent[];
+      costs: CostSummary;
+    }>("/api/overview?compact=true");
+    if (version !== latest.current) return fresh.study;
+    setCards(fresh.dashboard);
+    setCosts(fresh.costs);
+    const statuses: Record<string, string> = {};
+    for (const agent of fresh.agents) {
+      const run = agent.latest_run;
+      if (run && run.status !== "succeeded")
+        statuses[agent.manifest.agent_id] =
+          run.status === "failed" ? run.error || "Run failed" : run.status;
     }
+    setRuns((prev) =>
+      Object.keys(prev).length === Object.keys(statuses).length &&
+      Object.keys(statuses).every((k) => prev[k] === statuses[k])
+        ? prev
+        : statuses,
+    );
+    setError(null);
+    return fresh.study;
   }, []);
+  const study = useStudy(load);
+  const { data, refresh } = study;
+  const date = today();
+  const due =
+    data &&
+    Object.entries(data.reviews_by_day ?? {}).reduce(
+      (sum, [day, count]) => sum + (day <= date ? count : 0),
+      0,
+    );
+  const active = data?.tasks.filter((t) => !t.done).length;
+  const total = data?.topics.reduce((n, t) => n + t.total, 0) || 0;
+  const score = data?.topics.reduce((n, t) => n + t.correct, 0) || 0;
+  const empty = data?.resources === 0;
 
-  useEffect(() => {
-    refresh();
-    const timer = setInterval(refresh, 5000);
-    return () => clearInterval(timer);
-  }, [refresh]);
+  const poll = useCallback(
+    () => refresh().catch((e) => setError(errorDetail(e))),
+    [refresh],
+  );
+  usePolling(poll);
 
   async function runNow(agentId: string) {
     // The explicit button always forces a fresh run; cache hits still
     // happen on automatic (resource-change) triggers.
-    await api.triggerRun(agentId, undefined, true);
-    refresh();
+    try {
+      setSending((prev) => new Set(prev).add(agentId));
+      await api.triggerRun(agentId, undefined, true);
+      await refresh();
+    } catch (e) {
+      setError(errorDetail(e));
+    } finally {
+      setSending((prev) => {
+        const next = new Set(prev);
+        next.delete(agentId);
+        return next;
+      });
+    }
   }
 
   return (
-    <div className="space-y-6">
-      <div className="flex items-center justify-between">
-        <h1 className="text-2xl font-semibold">This Week</h1>
-        <div className="flex gap-1 rounded-lg bg-slate-100 dark:bg-slate-800 p-1 text-sm">
-          {(["all", "this", "next"] as const).map((option) => (
+    <div className="overview-page">
+      <section className="course-heading between">
+        <div>
+          <div className="row">
+            <h1>{course.name}</h1>
             <button
-              key={option}
-              onClick={() => setWeek(option)}
-              className={`rounded-md px-3 py-1 ${
-                week === option ? "bg-white dark:bg-slate-700 shadow" : "text-slate-500 dark:text-slate-400"
-              }`}
+              className="icon"
+              aria-label="Edit course"
+              title="Edit course"
+              onClick={edit}
             >
-              {option === "all" ? "All" : option === "this" ? "This week" : "Next week"}
+              <Pencil />
             </button>
+          </div>
+          <p className="muted">
+            {!data
+              ? "Loading course…"
+              : empty
+                ? "Add your syllabus or notes to get started."
+                : active
+                  ? `${active} open task${active === 1 ? "" : "s"} in your study plan.`
+                  : "Your study plan is up to date."}
+          </p>
+        </div>
+        <Link className="primary" to="/resources">
+          <Plus />
+          Add resources
+        </Link>
+      </section>
+      <Notice text={study.error || error || ""} />
+      <section className="metrics">
+        {(
+          [
+            [Library, "Resources", data?.resources, "/resources"],
+            [CalendarDays, "Open tasks", active, "/planner"],
+            [Layers, "Cards due", due, "/cards"],
+            [
+              ListChecks,
+              "Quiz accuracy",
+              total ? Math.round((100 * score) / total) + "%" : "—",
+              "/quiz",
+            ],
+          ] as const
+        ).map(([Icon, label, value, path]) => (
+          <Link key={label} to={path}>
+            <small>
+              <Icon />
+              {label}
+            </small>
+            <strong>{value ?? "—"}</strong>
+            <ArrowUpRight size={15} />
+          </Link>
+        ))}
+      </section>
+      <div className="split">
+        <section className="panel">
+          <div className="between">
+            <h2>Up next</h2>
+            <Link className="textlink" to="/planner">
+              Study plan <ArrowRight />
+            </Link>
+          </div>
+          {data && active === 0 ? (
+            <div className="quiet schedule-empty">
+              <CalendarArt />
+              <strong>
+                {data.tasks.length ? "All caught up" : "No tasks scheduled"}
+              </strong>
+              <Link className="secondary" to="/planner">
+                <Plus />
+                Add a task
+              </Link>
+            </div>
+          ) : (
+            <TaskList study={study} limit={4} />
+          )}
+        </section>
+        <section className="panel">
+          <h2>Study tools</h2>
+          {(
+            [
+              [MessageCircle, "Ask Copilot", "Answers with citations", "/chat"],
+              [ListChecks, "Take a quiz", "Test your understanding", "/quiz"],
+              [Layers, "Review flashcards", "Practice active recall", "/cards"],
+            ] as const
+          ).map(([Icon, title, caption, path]) => (
+            <Link key={title} to={path} className="tool">
+              <span className="tool-mark">
+                <Icon />
+              </span>
+              <div>
+                <strong>{title}</strong>
+                <small>{caption}</small>
+              </div>
+              <ChevronRight />
+            </Link>
           ))}
-        </div>
+        </section>
       </div>
+      {empty && cards.every((c) => !c.run && !runs[c.manifest.agent_id]) ? (
+        <section className="panel insight-start">
+          <Files aria-hidden />
+          <div>
+            <h2>Course insights</h2>
+            <p className="muted">
+              See upcoming deadlines and covered topics once you add a schedule
+              or lecture notes.
+            </p>
+          </div>
+          <Link to="/resources" className="textlink">
+            Open library <ArrowRight />
+          </Link>
+        </section>
+      ) : (
+        <>
+          <div className="between">
+            <h2>Course insights</h2>
+            <div className="segments">
+              {(["all", "this", "next"] as const).map((option) => (
+                <button
+                  key={option}
+                  onClick={() => setWeek(option)}
+                  aria-pressed={week === option}
+                >
+                  {option === "all"
+                    ? "All"
+                    : option === "this"
+                      ? "This week"
+                      : "Next week"}
+                </button>
+              ))}
+            </div>
+          </div>
 
-      {error && (
-        <div className="rounded border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/40 p-3 text-sm text-red-700 dark:text-red-300">
-          {error}
-        </div>
-      )}
-
-      <div className="grid gap-4 lg:grid-cols-2">
-        {cards.map((card) => {
-          const Renderer = getRenderer(card.manifest.output_archetype);
-          // The week toggle only applies to dated (timeline) items.
-          const items =
-            week === "all"
-              ? card.items
-              : card.items.filter(
-                  (item) =>
-                    card.manifest.output_archetype !== "timeline_item" ||
-                    inWeek(String(item.payload.date ?? ""), week),
-                );
-          const summary = card.run?.verification_summary;
-          return (
-            <section
-              key={card.manifest.agent_id}
-              className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 shadow-sm"
-            >
-              <header className="mb-2 flex items-start justify-between gap-2">
-                <div>
-                  <h2 className="font-semibold">{card.manifest.display_name}</h2>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">{card.manifest.description}</p>
-                </div>
-                <div className="flex items-center gap-2">
-                  {card.stale && (
-                    <span className="rounded-full bg-amber-100 dark:bg-amber-900/50 px-2 py-0.5 text-xs text-amber-700 dark:text-amber-300">
-                      stale
-                    </span>
+          <div className="insights">
+            {cards.map((card) => {
+              const Renderer = getRenderer(card.manifest.output_archetype);
+              // The week toggle only applies to dated (timeline) items.
+              const items =
+                week === "all"
+                  ? card.items
+                  : card.items.filter(
+                      (item) =>
+                        card.manifest.output_archetype !== "timeline_item" ||
+                        inWeek(String(item.payload.date ?? ""), week),
+                    );
+              const summary = card.run?.verification_summary;
+              const id = card.manifest.agent_id;
+              const status = runs[id];
+              const processing =
+                sending.has(id) ||
+                ["queued", "running", "verifying"].includes(status);
+              return (
+                <section key={id} className="panel">
+                  <div className="between">
+                    <h2>{card.manifest.display_name}</h2>
+                    <button
+                      className="textlink"
+                      disabled={processing}
+                      onClick={() => runNow(id)}
+                    >
+                      {processing ? "Updating…" : "Refresh"}
+                    </button>
+                  </div>
+                  {status && !processing && <Notice text={status} />}
+                  {card.stale && card.run && (
+                    <small>
+                      Course material changed since the last update.
+                    </small>
                   )}
-                  <button
-                    onClick={() => runNow(card.manifest.agent_id)}
-                    title="Run now (forces a fresh run, bypassing the cache)"
-                    className="rounded bg-blue-600 px-2 py-1 text-xs text-white hover:bg-blue-700"
-                  >
-                    run
-                  </button>
-                </div>
-              </header>
-
-              {card.run?.status === "failed" && (
-                <div className="mb-2 rounded border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/40 p-2 text-xs text-red-700 dark:text-red-300">
-                  Last run failed: {card.run.error}
-                </div>
-              )}
-
-              {items.length === 0 ? (
-                <p className="py-4 text-sm text-slate-400 dark:text-slate-500">
-                  {card.run ? "No items." : "No verified output yet — add resources or press run."}
-                </p>
-              ) : (
-                <div>
+                  {!items.length && (
+                    <p className="empty">
+                      {card.run
+                        ? "No results for this period."
+                        : card.manifest.output_archetype === "timeline_item"
+                          ? "Add a schedule or assignment brief to see key dates."
+                          : "Add a syllabus and notes to track covered topics."}
+                    </p>
+                  )}
                   {items.map((item) =>
                     Renderer ? (
                       <Renderer key={item.id} payload={item.payload} />
                     ) : (
-                      <UnknownArchetype key={item.id} archetype={item.archetype} />
+                      <UnknownArchetype
+                        key={item.id}
+                        archetype={item.archetype}
+                      />
                     ),
                   )}
-                </div>
-              )}
-
-              {summary && summary.items_dropped > 0 && (
-                <footer className="mt-2 rounded bg-amber-50 dark:bg-amber-950/40 p-2 text-xs text-amber-800 dark:text-amber-300">
-                  {summary.items_dropped} of {summary.items_total} items failed
-                  grounding verification and were omitted.
-                </footer>
-              )}
-            </section>
-          );
-        })}
-      </div>
-
-      <CostPanel />
+                  {!!summary?.items_dropped && (
+                    <small>
+                      {summary.items_dropped} unverified items omitted
+                    </small>
+                  )}
+                </section>
+              );
+            })}
+          </div>
+        </>
+      )}
+      <CostPanel usage={costs} />
     </div>
   );
 }

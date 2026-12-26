@@ -7,6 +7,6 @@ Date: 2026-09-22
   you give it the function AND an example of the project's existing test style.
 - Vitest: `describe`/`it`/`expect`, mock with `vi.fn()`. Coverage isn't the
   goal — catching regressions is.
-- Key idea from class: write the failing test FIRST, then let the agent
+- Key idea: write the failing test FIRST, then let the agent
   implement until green. The test is the spec.
 - TODO: try mutation testing on the side project.

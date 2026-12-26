@@ -28,7 +28,7 @@ class Classification(BaseModel):
     reasoning: str
 
 
-_PROMPT = """You classify one resource for a single-course study assistant.
+_PROMPT = """You classify one resource for the active course in a study assistant.
 Assign one or more tags from this fixed vocabulary (and nothing else):
 
 - schedule: the course schedule page itself

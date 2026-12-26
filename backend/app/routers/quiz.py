@@ -10,9 +10,10 @@ came from. Design: docs/decisions/ADR-0008-quiz-agent.md
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import select
+from sqlalchemy import select, func
 from sqlalchemy.orm import Session
 
+from app.core.read_cache import snapshot
 from app.database import get_db
 from app.models import AgentRun, QuizAttempt, QuizAttemptQuestion, ResourceItem
 from app.schemas.api import (
@@ -157,16 +158,42 @@ def start_attempt(
     )
 
 
-@router.get("/quiz/attempts")
-def list_attempts(db: Session = Depends(get_db)) -> list[QuizAttemptSummary]:
-    attempts = db.scalars(select(QuizAttempt).order_by(QuizAttempt.id.desc())).all()
+@router.get("/quiz/attempts", response_model=list[QuizAttemptSummary])
+def list_attempts(db: Session = Depends(get_db)):
+    return snapshot(
+        db, "quiz/attempts", list[QuizAttemptSummary], lambda: _list_attempts(db)
+    )
+
+
+def _list_attempts(db: Session):
+    totals = (
+        select(
+            QuizAttemptQuestion.quiz_attempt_id.label("attempt"),
+            func.count(QuizAttemptQuestion.id).label("total"),
+        )
+        .group_by(QuizAttemptQuestion.quiz_attempt_id)
+        .subquery()
+    )
+    attempts = db.execute(
+        select(
+            QuizAttempt.id,
+            QuizAttempt.raw_request,
+            QuizAttempt.resolved_scope,
+            QuizAttempt.score,
+            QuizAttempt.created_at,
+            QuizAttempt.completed_at,
+            totals.c.total,
+        )
+        .outerjoin(totals, totals.c.attempt == QuizAttempt.id)
+        .order_by(QuizAttempt.id.desc())
+    )
     return [
         QuizAttemptSummary(
             id=a.id,
             raw_request=a.raw_request,
             scope=(a.resolved_scope or {}).get("scope", ""),
             score=a.score,
-            total=len(a.questions),
+            total=a.total or 0,
             created_at=a.created_at,
             completed_at=a.completed_at,
         )

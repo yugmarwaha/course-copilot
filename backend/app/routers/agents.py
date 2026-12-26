@@ -2,14 +2,15 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.core.orchestrator import is_stale, latest_output_run, request_run
+from app.core.agent_state import agent_state
+from app.core.read_cache import snapshot
+from app.core.orchestrator import latest_output_run, request_run
 from app.core.registry import get_registry
 from app.database import get_db
 from app.models import AgentRun, ToolCall
 from app.schemas.api import (
     AgentOut,
     AgentRunOut,
-    ManifestOut,
     OutputItemOut,
     RunRequest,
     ToolCallOut,
@@ -18,29 +19,9 @@ from app.schemas.api import (
 router = APIRouter(prefix="/api", tags=["agents"])
 
 
-def _latest_run(db: Session, agent_id: str) -> AgentRun | None:
-    return db.scalars(
-        select(AgentRun)
-        .where(AgentRun.agent_id == agent_id)
-        .order_by(AgentRun.id.desc())
-        .limit(1)
-    ).first()
-
-
-@router.get("/agents")
-def list_agents(db: Session = Depends(get_db)) -> list[AgentOut]:
-    out = []
-    for agent in get_registry().all():
-        manifest = agent.manifest
-        latest = _latest_run(db, manifest.agent_id)
-        out.append(
-            AgentOut(
-                manifest=ManifestOut(**manifest.model_dump()),
-                latest_run=AgentRunOut.model_validate(latest) if latest else None,
-                stale=is_stale(db, manifest.agent_id),
-            )
-        )
-    return out
+@router.get("/agents", response_model=list[AgentOut])
+def list_agents(db: Session = Depends(get_db)):
+    return snapshot(db, "agents", list[AgentOut], lambda: agent_state(db)[0])
 
 
 @router.post("/agents/{agent_id}/runs", status_code=202)

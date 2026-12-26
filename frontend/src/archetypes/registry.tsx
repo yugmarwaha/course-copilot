@@ -35,7 +35,10 @@ const registry = new Map<string, ArchetypeRenderer>([
   ["text_block", TextBlockView],
 ]);
 
-export function registerArchetype(name: string, renderer: ArchetypeRenderer): void {
+export function registerArchetype(
+  name: string,
+  renderer: ArchetypeRenderer,
+): void {
   if (registry.has(name)) {
     throw new Error(`archetype "${name}" already has a renderer`);
   }
@@ -49,7 +52,7 @@ export function getRenderer(name: string): ArchetypeRenderer | undefined {
 /** Fallback for an archetype with no registered renderer. */
 export function UnknownArchetype({ archetype }: { archetype: string }) {
   return (
-    <div className="rounded border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 p-2 text-sm text-amber-800 dark:text-amber-300">
+    <div className="notice">
       No renderer registered for archetype "{archetype}" — see
       frontend/src/archetypes/registry.tsx
     </div>

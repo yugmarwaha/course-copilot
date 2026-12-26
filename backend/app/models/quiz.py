@@ -9,10 +9,10 @@ from datetime import datetime
 from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Integer, String, Text, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from app.database import Base
+from app.database import Base, CourseScoped
 
 
-class QuizAttempt(Base):
+class QuizAttempt(CourseScoped, Base):
     __tablename__ = "quiz_attempts"
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -32,7 +32,7 @@ class QuizAttempt(Base):
     )
 
 
-class QuizAttemptQuestion(Base):
+class QuizAttemptQuestion(CourseScoped, Base):
     __tablename__ = "quiz_attempt_questions"
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -42,8 +42,8 @@ class QuizAttemptQuestion(Base):
     # The qa_item payload as presented (question, choices, correct_index,
     # source_refs).
     question_payload: Mapped[dict] = mapped_column(JSON)
-    # The topic/scope this question was drawn from — what the Weak-Topic
-    # Identifier aggregates over.
+    # The topic/scope this question was drawn from — what the study planner
+    # uses to find topics for practice.
     topic: Mapped[str] = mapped_column(String(255), default="")
     student_answer_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
     is_correct: Mapped[bool | None] = mapped_column(Boolean, nullable=True)

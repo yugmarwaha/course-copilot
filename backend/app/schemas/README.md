@@ -1,7 +1,7 @@
 # backend/app/schemas/
 
 This folder holds the Pydantic models that define the HTTP API's request bodies and
-response shapes. All of them live in `api.py`, and `__init__.py` is empty. In `backend/`,
+response shapes. Shared schemas live in `api.py`. Course, study and Canvas inputs live with their handlers in `routers/courses.py`, `routers/study.py` and `routers/integrations.py`. In `backend/`,
 only the routers in `app/routers/` import these models. The schemas do not touch the
 database or the LLM. They describe the JSON that crosses the wire.
 

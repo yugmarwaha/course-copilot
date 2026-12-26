@@ -1,5 +1,5 @@
 from fastapi import APIRouter, Depends
-from sqlalchemy import func, select
+from sqlalchemy import func, select, case
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -12,18 +12,16 @@ router = APIRouter(prefix="/api", tags=["costs"])
 @router.get("/costs/summary")
 def cost_summary(db: Session = Depends(get_db)) -> CostSummary:
     """Cumulative token cost and the effect of the caching policy."""
-    total_cost, total_calls = db.execute(
-        select(func.coalesce(func.sum(LlmCall.cost_usd), 0.0), func.count(LlmCall.id))
-    ).one()
-
-    by_purpose = {
-        purpose: float(cost)
-        for purpose, cost in db.execute(
-            select(LlmCall.purpose, func.sum(LlmCall.cost_usd)).group_by(
-                LlmCall.purpose
-            )
-        )
-    }
+    by_purpose = {}
+    total_calls = 0
+    for purpose, cost, calls in db.execute(
+        select(
+            LlmCall.purpose, func.sum(LlmCall.cost_usd), func.count(LlmCall.id)
+        ).group_by(LlmCall.purpose)
+    ):
+        by_purpose[purpose] = float(cost)
+        total_calls += calls
+    total_cost = sum(by_purpose.values())
 
     by_agent = [
         CostByAgent(
@@ -59,9 +57,10 @@ def cost_summary(db: Session = Depends(get_db)) -> CostSummary:
 
 
 def _run_counts(db: Session) -> tuple[int, int]:
-    total = db.scalar(select(func.count(AgentRun.id))) or 0
-    cached = (
-        db.scalar(select(func.count(AgentRun.id)).where(AgentRun.from_cache.is_(True)))
-        or 0
-    )
-    return int(total), int(cached)
+    total, cached = db.execute(
+        select(
+            func.count(AgentRun.id),
+            func.sum(case((AgentRun.from_cache.is_(True), 1), else_=0)),
+        )
+    ).one()
+    return int(total), int(cached or 0)

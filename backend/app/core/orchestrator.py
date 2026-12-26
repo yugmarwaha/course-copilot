@@ -18,6 +18,7 @@ import hashlib
 import json
 import logging
 from datetime import datetime
+from dataclasses import dataclass
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -27,7 +28,7 @@ from app.core.llm import BoundLlm, LlmClient
 from app.core.manifest import AgentContext, AgentManifest, ResourceItemView
 from app.core.registry import get_registry
 from app.core.verifier import DEFAULT_POLICY, verify_item
-from app.models import AgentRun, OutputItem, ResourceItem, ResourceItemTag
+from app.models import AgentRun, OutputItem, Resource, ResourceItem, ResourceItemTag
 
 logger = logging.getLogger(__name__)
 
@@ -35,37 +36,67 @@ logger = logging.getLogger(__name__)
 # ── Resource resolution ──────────────────────────────────────────────────────
 
 
-def resolve_resources(
-    db: Session, manifest: AgentManifest
-) -> dict[str, list[ResourceItem]]:
-    """Map each required tag to the resource items CURRENTLY carrying it.
+@dataclass(slots=True)
+class _Input:
+    id: int
+    resource_id: int
+    kind: str
+    locator: str
+    path: str
+    title: str
+    content_text: str
+    content_hash: str
+    meta: dict
+    tags: list[str]
 
-    Resolution always runs against live tag state — user tag edits and
-    classifier output are indistinguishable here, by design. A tag nobody
-    carries maps to an empty list; agents must degrade gracefully.
-    """
-    resolved: dict[str, list[ResourceItem]] = {}
-    for tag in manifest.required_resource_tags:
-        rows = db.scalars(
-            select(ResourceItem)
-            .join(ResourceItemTag)
-            .where(ResourceItemTag.tag == tag)
-            .order_by(ResourceItem.id)
-        ).all()
-        resolved[tag] = list(rows)
+
+def resolve_resources(db: Session, manifest: AgentManifest) -> dict[str, list[_Input]]:
+    """Fetch each matching document once, even when several input tags match."""
+    resolved = {tag: [] for tag in manifest.required_resource_tags}
+    if not resolved:
+        return resolved
+    t, i = ResourceItemTag, ResourceItem
+    matching = select(t.resource_item_id).where(t.tag.in_(resolved.keys()))
+    tags = {}
+    for item_id, tag in db.execute(
+        select(t.resource_item_id, t.tag).where(t.resource_item_id.in_(matching))
+    ):
+        tags.setdefault(item_id, []).append(tag)
+    if not tags:
+        return resolved
+    for row in db.execute(
+        select(
+            i.id,
+            i.resource_id,
+            Resource.kind,
+            Resource.locator,
+            i.path,
+            i.title,
+            i.content_text,
+            i.content_hash,
+            i.meta,
+        )
+        .join(i.resource)
+        .where(i.id.in_(matching))
+        .order_by(i.id)
+    ):
+        item = _Input(*row, sorted(tags.get(row.id, [])))
+        for tag in item.tags:
+            if tag in resolved:
+                resolved[tag].append(item)
     return resolved
 
 
-def _to_view(item: ResourceItem) -> ResourceItemView:
+def _to_view(item: _Input) -> ResourceItemView:
     return ResourceItemView(
         id=item.id,
         resource_id=item.resource_id,
-        kind=item.resource.kind,
-        locator=item.resource.locator,
+        kind=item.kind,
+        locator=item.locator,
         path=item.path,
         title=item.title,
         content=item.content_text,
-        tags=item.tags,
+        tags=list(item.tags),
         meta=item.meta or {},
     )
 
@@ -75,7 +106,7 @@ def _to_view(item: ResourceItem) -> ResourceItemView:
 
 def compute_fingerprint(
     manifest: AgentManifest,
-    resolved: dict[str, list[ResourceItem]],
+    resolved: dict[str, list[_Input]],
     upstream_run_ids: dict[str, int],
     request: dict | None,
 ) -> str:
@@ -197,6 +228,24 @@ def _upstream_run_ids(db: Session, manifest: AgentManifest) -> dict[str, int]:
     return ids
 
 
+def _fingerprint_inputs(db: Session, manifest: AgentManifest):
+    # Match compute_fingerprint's input shape, without fetching file contents.
+    resolved = {tag: [] for tag in manifest.required_resource_tags}
+    rows = db.execute(
+        select(
+            ResourceItem.id,
+            ResourceItem.content_hash,
+            ResourceItem.meta,
+            ResourceItemTag.tag,
+        )
+        .join(ResourceItemTag)
+        .where(ResourceItemTag.tag.in_(resolved.keys()))
+    )
+    for row in rows:
+        resolved[row.tag].append(row)
+    return resolved
+
+
 def _own_inputs_changed(db: Session, agent_id: str) -> bool:
     """True when the agent's last materialized run no longer matches its inputs.
 
@@ -206,7 +255,7 @@ def _own_inputs_changed(db: Session, agent_id: str) -> bool:
     last = _latest_materialized_run(db, agent_id)
     if last is None:
         return True
-    resolved = resolve_resources(db, manifest)
+    resolved = _fingerprint_inputs(db, manifest)
     current = compute_fingerprint(
         manifest, resolved, _upstream_run_ids(db, manifest), last.request_payload
     )
@@ -376,7 +425,7 @@ def request_run(
         # A stale upstream means the stored output may be out of date even
         # when this agent's own fingerprint still matches.
         if last is not None and not _upstream_stale(db, manifest):
-            resolved = resolve_resources(db, manifest)
+            resolved = _fingerprint_inputs(db, manifest)
             fingerprint = compute_fingerprint(
                 manifest, resolved, _upstream_run_ids(db, manifest), request
             )

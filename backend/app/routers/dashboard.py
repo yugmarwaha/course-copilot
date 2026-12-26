@@ -1,43 +1,69 @@
 from fastapi import APIRouter, Depends
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from app.core.orchestrator import is_stale, latest_output_run
-from app.core.registry import get_registry
+from app.core.agent_state import agent_state
+from app.core.read_cache import snapshot
 from app.database import get_db
-from app.schemas.api import AgentRunOut, DashboardCard, ManifestOut, OutputItemOut
+from app.routers.costs import cost_summary
+from app.routers.study import overview as study_overview
+from app.schemas.api import (
+    AgentRunOut,
+    DashboardCard,
+    OutputItemOut,
+    AgentOut,
+    CostSummary,
+)
 
 router = APIRouter(prefix="/api", tags=["dashboard"])
 
 
-@router.get("/dashboard")
-def dashboard(db: Session = Depends(get_db)) -> list[DashboardCard]:
-    """One card per registered agent with dashboard_widget=True.
-
-    This is the whole dashboard subsystem: it reuses the same
-    manifest-driven registration as everything else, so a newly dropped-in
-    agent that sets dashboard_widget appears here with no other wiring.
-    """
-    cards: list[DashboardCard] = []
-    for agent in get_registry().all():
-        manifest = agent.manifest
-        if not manifest.dashboard_widget:
+def widgets(agents, outputs):
+    cards = []
+    for agent in agents:
+        if not agent.manifest.dashboard_widget:
             continue
-        run = latest_output_run(db, manifest.agent_id)
-        items = (
-            [
-                OutputItemOut.model_validate(i)
-                for i in run.items
-                if i.verification_status == "verified"
-            ]
-            if run
-            else []
-        )
+        run = outputs.get(agent.manifest.agent_id)
         cards.append(
             DashboardCard(
-                manifest=ManifestOut(**manifest.model_dump()),
+                manifest=agent.manifest,
                 run=AgentRunOut.model_validate(run) if run else None,
-                items=items,
-                stale=is_stale(db, manifest.agent_id),
+                items=[
+                    OutputItemOut.model_validate(item)
+                    for item in run.items
+                    if item.verification_status == "verified"
+                ]
+                if run
+                else [],
+                stale=agent.stale,
             )
         )
     return cards
+
+
+@router.get("/dashboard", response_model=list[DashboardCard])
+def dashboard(db: Session = Depends(get_db)):
+    return snapshot(
+        db, "dashboard", list[DashboardCard], lambda: widgets(*agent_state(db))
+    )
+
+
+class Overview(BaseModel):
+    dashboard: list[DashboardCard]
+    agents: list[AgentOut]
+    study: dict
+    costs: CostSummary
+
+
+@router.get("/overview", response_model=Overview)
+def overview(db: Session = Depends(get_db), compact: bool = False):
+    def build():
+        agents, outputs = agent_state(db)
+        return Overview(
+            dashboard=widgets(agents, outputs),
+            agents=agents,
+            study=study_overview(db, compact),
+            costs=cost_summary(db),
+        )
+
+    return snapshot(db, "overview/compact" if compact else "overview", Overview, build)

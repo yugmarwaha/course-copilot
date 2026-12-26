@@ -1,4 +1,4 @@
-# Custom Agent: Exam Cheat Sheet
+# Exam Cheat Sheet agent
 
 ## What it does and for whom
 

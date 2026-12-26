@@ -194,17 +194,66 @@ export interface QuizAttemptSummary {
   completed_at: string | null;
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(path, {
-    headers: { "Content-Type": "application/json" },
-    ...init,
+// Each browser document owns one course, including asynchronous callbacks.
+// A course switch is a real navigation, so tabs and queued requests stay isolated.
+export const courseId = Number(
+  location.pathname.match(/^\/c\/(\d+)(?:\/|$)/)?.[1] ||
+    localStorage.getItem("course") ||
+    1,
+);
+export const courseHeaders = { "X-Course-Id": String(courseId) };
+// Only share identical in-flight reads within this course document. A completed
+// write must never join a read that started before it.
+const pending = new Map<string, Promise<unknown>>();
+const snapshots = new Map<string, { tag: string; data: unknown }>();
+const conditional = new Set([
+  "/api/overview?compact=true",
+  "/api/study?compact=true",
+  "/api/resources",
+  "/api/agents",
+  "/api/cards",
+  "/api/quiz/attempts",
+]);
+
+export function request<T>(path: string, init?: RequestInit): Promise<T> {
+  if (init) return perform<T>(path, init);
+  const current = pending.get(path);
+  if (current) return current as Promise<T>;
+  const read = perform<T>(path).finally(() => {
+    if (pending.get(path) === read) pending.delete(path);
   });
+  pending.set(path, read);
+  return read;
+}
+
+async function perform<T>(path: string, init?: RequestInit): Promise<T> {
+  const previous = !init ? snapshots.get(path) : undefined;
+  const response = await fetch(path, {
+    ...init,
+    headers: {
+      "Content-Type": "application/json",
+      ...(previous ? { "If-None-Match": previous.tag } : {}),
+      ...init?.headers,
+      ...courseHeaders,
+    },
+  });
+  if (response.status === 304 && previous) return previous.data as T;
   if (!response.ok) {
     const body = await response.text();
     throw new Error(`${response.status} ${response.statusText}: ${body}`);
   }
+  if (init?.method && init.method !== "GET") pending.clear();
   if (response.status === 204) return undefined as T;
-  return response.json() as Promise<T>;
+  const data = (await response.json()) as T;
+  const tag = response.headers.get("ETag");
+  if (
+    !init &&
+    tag &&
+    conditional.has(path) &&
+    Number(response.headers.get("Content-Length")) <= 2_000_000
+  )
+    snapshots.set(path, { tag, data });
+  return data;
 }
 
 /** The backend's `detail` text if the error carries one, else the message. */
@@ -230,7 +279,11 @@ export const api = {
     locator: string;
     title?: string;
     credential_ref?: string;
-  }) => request<Resource>("/api/resources", { method: "POST", body: JSON.stringify(body) }),
+  }) =>
+    request<Resource>("/api/resources", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
   // File-picker path: uploads picked files (or a whole picked folder) and
   // registers them as one `file` resource.
   uploadResource: async (files: File[], title: string) => {
@@ -239,14 +292,25 @@ export const api = {
     form.append(
       "relative_paths",
       JSON.stringify(
-        files.map((f) => (f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name),
+        files.map(
+          (f) =>
+            (f as File & { webkitRelativePath?: string }).webkitRelativePath ||
+            f.name,
+        ),
       ),
     );
     form.append("title", title);
-    const response = await fetch("/api/resources/upload", { method: "POST", body: form });
+    const response = await fetch("/api/resources/upload", {
+      method: "POST",
+      body: form,
+      headers: courseHeaders,
+    });
     if (!response.ok) {
-      throw new Error(`${response.status} ${response.statusText}: ${await response.text()}`);
+      throw new Error(
+        `${response.status} ${response.statusText}: ${await response.text()}`,
+      );
     }
+    pending.clear();
     return response.json() as Promise<Resource>;
   },
   deleteResource: (id: number) =>
@@ -263,18 +327,25 @@ export const api = {
       method: "PUT",
       body: JSON.stringify({ tags }),
     }),
-  resourceItem: (id: number) => request<ResourceItemFull>(`/api/resource-items/${id}`),
+  resourceItem: (id: number) =>
+    request<ResourceItemFull>(`/api/resource-items/${id}`),
   dashboard: () => request<DashboardCard[]>("/api/dashboard"),
-  triggerRun: (agentId: string, payload?: Record<string, unknown>, force = false) =>
+  triggerRun: (
+    agentId: string,
+    payload?: Record<string, unknown>,
+    force = false,
+  ) =>
     request<AgentRun>(`/api/agents/${agentId}/runs`, {
       method: "POST",
       body: JSON.stringify({ payload: payload ?? null, force }),
     }),
   agents: () => request<Agent[]>("/api/agents"),
-  runToolCalls: (runId: number) => request<ToolCall[]>(`/api/runs/${runId}/tool-calls`),
+  runToolCalls: (runId: number) =>
+    request<ToolCall[]>(`/api/runs/${runId}/tool-calls`),
   run: (runId: number) => request<AgentRun>(`/api/runs/${runId}`),
   // The latest verified output of an agent, resolving cache-hit runs.
-  agentOutput: (agentId: string) => request<AgentOutput>(`/api/agents/${agentId}/output`),
+  agentOutput: (agentId: string) =>
+    request<AgentOutput>(`/api/agents/${agentId}/output`),
   // Quiz attempts. correct_index and sources arrive only in a review.
   startQuizAttempt: (runId: number) =>
     request<QuizAttempt>("/api/quiz/attempts", {
@@ -283,12 +354,16 @@ export const api = {
     }),
   quizAttempts: () => request<QuizAttemptSummary[]>("/api/quiz/attempts"),
   quizAttempt: (id: number) => request<QuizAttempt>(`/api/quiz/attempts/${id}`),
-  submitQuiz: (id: number, answers: { question_id: number; answer_index: number | null }[]) =>
+  submitQuiz: (
+    id: number,
+    answers: { question_id: number; answer_index: number | null }[],
+  ) =>
     request<QuizReview>(`/api/quiz/attempts/${id}/submit`, {
       method: "POST",
       body: JSON.stringify({ answers }),
     }),
-  quizReview: (id: number) => request<QuizReview>(`/api/quiz/attempts/${id}/review`),
+  quizReview: (id: number) =>
+    request<QuizReview>(`/api/quiz/attempts/${id}/review`),
   costs: () => request<CostSummary>("/api/costs/summary"),
   // The token goes in the body, never the URL, and no endpoint returns it.
   credentialStatus: (ref: string) =>

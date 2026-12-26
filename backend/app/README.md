@@ -19,11 +19,19 @@ This folder is the Course Copilot backend. It is a FastAPI app plus an RQ worker
 | Module | Responsibility |
 |---|---|
 | `config.py` | Defines `Settings`, which `get_settings` loads from the environment and `.env`. Holds `TAG_VOCABULARY`, `OUTPUT_ARCHETYPES`, and `MODEL_PRICES_PER_MTOK`. The fixed 11-tag `TAG_VOCABULARY` must not change, because agents depend on it. |
-| `database.py` | Defines `Base`, `engine`, `SessionLocal`, and the `get_db` FastAPI dependency. |
-| `main.py` | Builds `app`. Unless `app_env` is `"test"`, the `lifespan` hook runs `_migrate_with_retry`, which tries `alembic upgrade head` up to 30 times, 2 seconds apart. `tests/conftest.py` sets `APP_ENV=test` before it imports the app, so tests skip this step. The hook then calls `get_registry` so a broken `agents/` folder fails at startup. `main.py` adds CORS for the origins in `cors_origins` and includes the `health`, `resources`, `agents`, `dashboard`, `costs`, `credentials`, and `quiz` routers. |
+| `database.py` | Defines `Base`, `CourseScoped`, session filters and the `get_db` and `job_session` entry points. HTTP sessions use `X-Course-Id` (default 1). Workers resolve ownership by the persisted job target. |
+| `main.py` | Builds `app`. Unless `app_env` is `"test"`, the `lifespan` hook runs `_migrate_with_retry`, which tries `alembic upgrade head` up to 30 times, 2 seconds apart. `tests/conftest.py` sets `APP_ENV=test` before it imports the app, so tests skip this step. The hook then calls `get_registry` so a broken `agents/` folder fails at startup. `main.py` adds CORS for the origins in `cors_origins` and includes the routers listed in the [API guide](routers/README.md). |
 | `worker.py` | Holds the RQ job functions. `run_agent_job` calls `execute_run`, and `ingest_resource_job` calls `ingest_resource`. Each job opens its own session. |
-| `mcp_server.py` | The MCP server over stdio, started with `docker compose exec -T backend python -m app.mcp_server`. It registers four tools and one resource. `list_deadlines` returns upcoming deadlines from the Deadline agent with titled citations. `get_agent_output` and the resource `copilot://agents/{agent_id}/output` return an agent's latest verified items with the run id, `stale`, and the dropped count. `get_run` returns one run's status and error. `request_quiz` is the only write: it calls `request_run` for the Quiz agent, or returns a quiz run started in the last 30 minutes that has not finished. Every answer passes through `_scrub`, which removes URL logins and GitLab tokens. An unknown agent is a `ToolError` or `ResourceError` that lists the known agents. The design is in `docs/decisions/ADR-0006-mcp-server.md`. |
+| `mcp_server.py` | The MCP server for `MCP_COURSE_ID` (default 1) over stdio, started with `docker compose exec -T backend python -m app.mcp_server`. It registers four tools and one resource. `list_deadlines` returns upcoming deadlines from the Deadline agent with titled citations. `get_agent_output` and the resource `copilot://agents/{agent_id}/output` return an agent's latest verified items with the run id, `stale`, and the dropped count. `get_run` returns one run's status and error. `request_quiz` is the only write: it calls `request_run` for the Quiz agent, or returns a quiz run started in the last 30 minutes that has not finished. Every answer passes through `_scrub`, which removes URL logins and GitLab tokens. An unknown agent is a `ToolError` or `ResourceError` that lists the known agents. The design is in `docs/decisions/ADR-0006-mcp-server.md`. |
 | `__init__.py` | Empty. |
+
+## Study workflows
+
+The course catalog and encrypted GitLab token are shared. Every other table
+belongs to a course. Study requests call the API directly for tasks, card
+reviews, progress and chat. Chat retrieves passages and verifies answers in
+the request. Canvas imports use one request per page and store tasks locally.
+See [ADR-0010](../../docs/decisions/ADR-0010-course-workspaces.md).
 
 ## Redis carries two job queues
 
@@ -40,7 +48,7 @@ A resource starts in `routers/resources.py`, which enqueues `ingest_resource_job
 
 ## All LLM calls go through core/llm.py
 
-Every LLM call goes through `LlmClient` in `core/llm.py`, which logs each call and its cost to `llm_calls`. The model comes from `LLM_MODEL` and the optional per-purpose overrides in `Settings`. If `LLM_BASE_URL` is set, `LlmClient` sends all traffic to that URL instead of Vertex AI. The mock service in `mock_llm/` uses this setting. All LLM traffic must honor `LLM_BASE_URL` and `LLM_MODEL`, and `CLAUDE.md` says never to hardcode a model or bypass this module.
+Every LLM call goes through `LlmClient` in `core/llm.py`, which logs each call and its cost to `llm_calls`. `LLM_PROVIDER` selects OpenAI (default) or Gemini. An explicit `LLM_BASE_URL` overrides either provider with the Vertex-compatible mock. The backend and worker share the root `.env` through Compose.
 
 ## Run the checks from the repo root
 
@@ -50,13 +58,3 @@ These commands come from `CLAUDE.md`.
 - `ruff check backend/ tests/ mock_llm/` lints the Python code.
 - `ruff format backend/ tests/ mock_llm/` formats the Python code.
 - `alembic upgrade head` applies migrations. Run it inside `backend/`. The backend also runs it at startup.
-
-## CI runs three jobs on merge requests
-
-`.gitlab-ci.yml` runs these jobs only when `CI_PIPELINE_SOURCE` is `merge_request_event`:
-
-- `python-lint` runs `ruff check` and `ruff format --check` with ruff pinned to 0.15.21.
-- `frontend-typecheck` installs the frontend packages and runs `npx tsc --noEmit`.
-- `backend-tests` installs git and `backend/requirements.txt` and runs `pytest tests/ -q`.
-
-The pipeline also includes the GitLab SAST and Secret Detection templates. It puts their `sast` job in the `test` stage and their `secret_detection` job in the `secret-detection` stage.

@@ -86,7 +86,7 @@ def verify_item(
     db: Session,
     llm: LlmClient,
     payload: dict,
-    agent_run_id: int,
+    agent_run_id: int | None,
     policy: VerificationPolicy = DEFAULT_POLICY,
 ) -> ItemVerdict:
     """Verify a single output item payload (any archetype)."""

@@ -1,0 +1,4 @@
+- Migrated 9 existing tables to course ownership and added 4 study tables. [Migration test](../tests/integration/test_courses.py) checks retained data and column parity.
+- Built hybrid retrieval and verified citations. A [live OpenAI run](../tests/live_study.py) used 18 requests at an estimated $0.002954 for two files, a deadline, two chat answers, a quiz and a cheat sheet.
+- Built a seven-day planner, spaced recall, Canvas import and iCalendar export. [17 integration cases](../tests/integration/test_courses.py) cover course isolation and study workflows, including simulated Canvas pagination.
+- Rebuilt 9 responsive pages. [Browser checks](../tests/browser/workflows.cjs) passed 54 layout combinations across 3 widths and 2 themes, alongside [427 passing Python tests](../tests/README.md).

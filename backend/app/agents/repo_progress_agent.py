@@ -21,7 +21,7 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.core.ingestion.repo_fetch import clone_or_pull
 from app.core.manifest import AgentContext, AgentManifest, ResourceItemView
@@ -68,8 +68,8 @@ class _RepoProgressCard(BaseModel):
     deadline_index: int
     state: Literal["done", "on_track", "behind", "not_started"]
     detail: str
-    commit_ids: list[str] = []
-    file_ids: list[str] = []
+    commit_ids: list[str] = Field(default_factory=list)
+    file_ids: list[str] = Field(default_factory=list)
     quote: str | None = None
 
 

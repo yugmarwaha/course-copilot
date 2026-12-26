@@ -1,4 +1,4 @@
-# RAG study notes (before the project demo)
+# RAG study notes
 
 Date: 2026-11-03
 

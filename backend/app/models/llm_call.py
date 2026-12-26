@@ -3,10 +3,10 @@ from datetime import datetime
 from sqlalchemy import DateTime, Float, ForeignKey, Integer, String, func
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.database import Base
+from app.database import Base, CourseScoped
 
 
-class LlmCall(Base):
+class LlmCall(CourseScoped, Base):
     """Token usage + computed cost for every LLM API call the app makes.
 
     This is the raw data behind the Dashboard cost panel. Calls made
@@ -17,7 +17,7 @@ class LlmCall(Base):
     __tablename__ = "llm_calls"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    # classification | generation | verification
+    # classification | generation | verification | embedding
     purpose: Mapped[str] = mapped_column(String(24), index=True)
     model: Mapped[str] = mapped_column(String(64))
     input_tokens: Mapped[int] = mapped_column(Integer, default=0)

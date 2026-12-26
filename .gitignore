@@ -1,4 +1,13 @@
 .env
+.env.*
+!.env.template
+.gcloud-not-set-up/
+application_default_credentials.json
+*.pem
+*.key
+*.sqlite
+*.sqlite3
+*.db
 __pycache__/
 *.pyc
 .pytest_cache/

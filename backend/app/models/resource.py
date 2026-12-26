@@ -11,10 +11,10 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from app.database import Base
+from app.database import Base, CourseScoped
 
 
-class Resource(Base):
+class Resource(CourseScoped, Base):
     """A thing the user pointed the app at: a local file, a URL, or a repo.
 
     A resource is the unit the user adds/removes in the Resource List. The
@@ -53,7 +53,7 @@ class Resource(Base):
     discovered_from: Mapped["Resource | None"] = relationship(remote_side=[id])
 
 
-class ResourceItem(Base):
+class ResourceItem(CourseScoped, Base):
     """The taggable, citable unit of content that agents consume.
 
     `source_ref`s in agent output point at ResourceItem ids. Tags live in
@@ -89,11 +89,15 @@ class ResourceItem(Base):
     )
 
     @property
+    def content_preview(self) -> str:
+        return self.content_text[:300]
+
+    @property
     def tags(self) -> list[str]:
         return sorted(t.tag for t in self.tag_rows)
 
 
-class ResourceItemTag(Base):
+class ResourceItemTag(CourseScoped, Base):
     """One tag on one resource item, drawn from the fixed vocabulary.
 
     Whether a tag was assigned by the classifier or edited in by the user is

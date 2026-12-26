@@ -1,16 +1,29 @@
-# backend/app/routers/
+# HTTP API
 
-Each module in this folder defines one FastAPI `APIRouter` for one area of the HTTP API.
-Every router sets `prefix="/api"` itself, and `app/main.py` mounts each one with
-`app.include_router(...)` and no extra prefix. The routers never call the LLM. `agents.py`
-and `dashboard.py` pass their work to `app/core/orchestrator.py`. `resources.py` and
-`costs.py` do their own database work, and `resources.py` sends ingestion to the RQ queue.
-`credentials.py` passes the token to `app/core/secret_store.py`. `quiz.py` does its own database work on quiz attempts.
+The API mounts all routes under `/api`. Requests select a course with
+`X-Course-Id`. Omission selects course 1 for compatibility. Unknown courses
+and lookups for objects owned by a different course return 404. Course
+selection is a single-user organizational feature. It provides no user
+authentication. The course list and GitLab credential are shared.
 
-## Twenty-five endpoints across seven routers
+See [OpenAPI](http://localhost:8000/docs) for the running schema. Agent
+and ingestion requests enqueue RQ jobs. Chat verifies its response during
+the HTTP request. The Canvas token is only used for a read-only import.
+
+## Routes
 
 | Router | Method | Path | What it does |
 |---|---|---|---|
+| `courses.py` | GET, POST | `/api/courses` | List courses or create a named, color-coded course. |
+| `courses.py` | PUT | `/api/courses/{id}` | Update a course name and color. |
+| `study.py` | GET | `/api/study` | Tasks, quiz topic counts, deadlines, resource count and cards. |
+| `study.py` | POST | `/api/tasks`, `/api/plan` | Add a task or generate up to seven study sessions. |
+| `study.py` | PATCH, DELETE | `/api/tasks/{id}` | Complete, reopen or remove a task. |
+| `study.py` | POST | `/api/cards`, `/api/cards/{id}/review` | Create a card or grade recall using the local date. |
+| `study.py` | DELETE | `/api/cards/{id}` | Remove one card. |
+| `study.py` | GET, POST, DELETE | `/api/chat` | Read the latest 50 turns, ask a question or clear the conversation. |
+| `integrations.py` | POST | `/api/canvas/import` | Upsert assignments by Canvas host, course and assignment ID. |
+| `integrations.py` | GET | `/api/calendar.ics` | Download an iCalendar snapshot for this course. |
 | `health.py` | GET | `/api/health` | Returns `{"status": "ok"}`. |
 | `resources.py` | GET | `/api/tags` | Returns `TAG_VOCABULARY` from `app/config.py`. |
 | `resources.py` | GET | `/api/resources` | Lists every resource with its items as `ResourceOut`. |
@@ -52,7 +65,7 @@ and `dashboard.py` pass their work to `app/core/orchestrator.py`. `resources.py`
 - `credentials.py` accepts only the `credential_ref` `gitlab-pat`, because one account-scoped GitLab PAT covers every repo. The token travels only in the PUT body, never in a URL, and no endpoint returns it. The router has no DELETE endpoint. `docs/decisions/ADR-0003-secret-store-fernet-key-file.md` explains why.
 - A quiz starts with `POST /api/agents/quiz_agent/runs` and a body of `{"payload": {"text": "..."}}`. The page polls `GET /api/runs/{run_id}` until the status is `succeeded` or `failed`, then calls `POST /api/quiz/attempts` with that run id. A cache-hit run works too, because the router reads the questions from the reused run.
 - `POST /api/quiz/attempts` returns 404 for an unknown run, 422 for a run of another agent, and 409 when the run is not `succeeded` (the detail holds the run's error, for example "No course material matched 'unit 7'") or when no question passed verification.
-- `correct_index` and `source_refs` leave the server only in `QuizReviewOut`, which exists only after a submit. `GET /api/quiz/attempts/{attempt_id}/review` returns 409 before that. An attempt can be submitted once, and a second submit returns 409. A retake is a new `POST /api/quiz/attempts` with the same run id.
+- `correct_index` and `source_refs` appear in the quiz attempt endpoints only in `QuizReviewOut`, which exists only after a submit. `GET /api/quiz/attempts/{attempt_id}/review` returns 409 before that. An attempt can be submitted once, and a second submit returns 409. A retake is a new `POST /api/quiz/attempts` with the same run id.
 - A submit with a question id outside the attempt, a repeated id, or an `answer_index` outside the choices returns 422 and saves nothing. A question left out, or sent with a null index, counts as wrong.
 - `shortfall` is `requested_count - verified_count`. The quiz is not padded, so the page must show it, along with `dropped_notes`.
 
@@ -67,7 +80,7 @@ and `dashboard.py` pass their work to `app/core/orchestrator.py`. `resources.py`
 
 ## Code that uses this folder
 
-- `app/main.py` mounts all six routers.
+- `app/main.py` mounts all routers.
 - `frontend/src/lib/api.ts` calls the tags, resources, upload, delete, reingest, bulk-tags, item-tags, item, dashboard, runs, cost, and both credentials endpoints. `frontend/vite.config.ts` proxies `/api` to the backend. The client does not call `/api/health`, `GET /api/agents`, the output endpoint, either `/api/runs/{run_id}` endpoint, or `PATCH /api/resources/{resource_id}`.
 - `tests/integration/test_api.py` overrides `get_db` and tests tags, resource creation, upload, bulk tags, item tags, the agents list, the dashboard, run requests, and the cost summary. `tests/unit/test_tools.py` tests the trace endpoint. `tests/integration/test_credentials_api.py` tests both credentials endpoints.
 - No test calls health, PATCH, reingest, DELETE, the output endpoint, `GET /api/runs/{run_id}`, or `GET /api/resource-items/{item_id}`.

@@ -13,10 +13,10 @@ This folder renders agent output items in the browser. `registry.tsx` maps an ar
 | `text_block` | `TextBlockView` in `TextBlockView.tsx` | `heading`, `body` |
 
 - Every renderer takes `ArchetypeRendererProps`, which `registry.tsx` defines as `{ payload: ItemPayload }`. `ItemPayload` comes from `src/lib/api.ts`.
-- The renderers wrap their text fields in `String(value ?? "")`, so a missing text field renders as an empty string.
-- `StatusItemView` shows the badge only when `state` is a string. It colors the badge from `stateStyles`, which knows `covered`, `on_track`, `upcoming`, `behind`, and `unavailable`. Any other string gets a gray badge.
-- `QaItemView` labels the choices A, B, C, and so on. The **show answer** button highlights the choice at `correct_index`. A comment in the file says this is the generic display and that the interactive quiz flow is the Quiz page.
-- `CardItemView` shows `front`. Each click flips the card between `front` and `back`.
+- Status badges use the shared `data-state` styles in `index.css`.
+- The generic question view reveals the correct choice on demand. The
+  interactive quiz uses its own server-scored attempt workflow.
+- The card view toggles between its front and back.
 
 ## The registry maps a name to a component
 
@@ -24,18 +24,22 @@ This folder renders agent output items in the browser. `registry.tsx` maps an ar
 
 - `getRenderer(name)` returns the component, or `undefined` if no renderer is registered.
 - `registerArchetype(name, renderer)` adds an entry. It throws an `Error` if the name already has a renderer.
-- `UnknownArchetype({ archetype })` is the fallback. It shows an amber box that names the archetype and points to `frontend/src/archetypes/registry.tsx`.
+- `UnknownArchetype({ archetype })` is the fallback. It shows a notice that names the archetype and points to `frontend/src/archetypes/registry.tsx`.
 - `ArchetypeRendererProps` and `ArchetypeRenderer` are the prop type and the component type.
 
 `Dashboard.tsx` calls `getRenderer(card.manifest.output_archetype)` once per agent card, not once per item. If the result is `undefined`, the dashboard renders `UnknownArchetype` with `item.archetype` for each item.
 
 ## Every shipped renderer shows citations through `SourceRefs`
 
-All five renderers render `<SourceRefs refs={payload.source_refs} />` as their last element. `SourceRefs.tsx` draws one button per ref, labeled `source #<resource_item_id>`. The button tooltip is the `excerpt`, or "structured evidence" when the ref has no excerpt. A click calls `api.resourceItem(id)` and opens a modal. The modal shows the item title, the quoted `excerpt`, the `evidence` object as JSON, and the full item content. The header comment of `SourceRefs.tsx` says every archetype uses it, which is why grounding looks the same across agents.
+All five views use `SourceRefs`. Each button opens a native dialog and
+requests the source through `api.resourceItem` in the selected course.
+The reader shows the quoted excerpt, structured evidence when present and
+the stored text. Escape closes the dialog. A removed source displays an
+availability message.
 
-## Add one new archetype on both sides
+## Register archetypes on both sides
 
-`docs/harness.md` allows one new archetype.
+See `docs/harness.md` for the output contract.
 
 1. In `backend/app/core/archetypes.py`, define a schema that subclasses `_ArchetypeBase`, and call `register_archetype(name, schema)`. The base class requires at least one entry in `source_refs` and allows extra fields.
 2. In this folder, add a component that takes `ArchetypeRendererProps`.
@@ -51,7 +55,7 @@ The five built-in archetypes must keep rendering and verifying exactly as before
 ## Code that uses this folder
 
 - `src/pages/Dashboard.tsx` imports `getRenderer` and `UnknownArchetype`.
-- `src/pages/AssignmentTracker.tsx`, `src/pages/Quiz.tsx`, and `src/pages/CheatSheet.tsx` import `SourceRefs` to show citations.
+- `src/pages/AssignmentTracker.tsx`, `src/pages/Quiz.tsx`, `src/pages/CheatSheet.tsx` and `src/pages/Study.tsx` import `SourceRefs` to show citations.
 - No other file outside this folder imports from it.
 - `src/lib/api.ts` defines `SourceRef`, `ItemPayload`, and `api.resourceItem`, which this folder uses.
 - No code calls `registerArchetype` yet.

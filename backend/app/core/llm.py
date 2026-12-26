@@ -1,4 +1,4 @@
-"""LLM access layer: Google Cloud Vertex AI via the google-genai SDK.
+"""LLM access layer: OpenAI and Gemini on Google Cloud Vertex AI.
 
 Every call goes through `LlmClient.generate` (or `generate_with_tools`, for
 a tool-calling turn), which records an LlmCall row
@@ -6,7 +6,7 @@ a tool-calling turn), which records an LlmCall row
 report. Nothing else in the codebase may call the SDK directly.
 
 Tests replace the client with a fake by monkeypatching `LlmClient._call_api`
-or passing a subclass; see tests/unit/conftest.py.
+or passing a subclass; see tests/conftest.py.
 """
 
 import json
@@ -46,6 +46,7 @@ class FunctionCall:
     # send them back unchanged with that call, or Vertex rejects it with a
     # 400 error. None when the model sent none (fakes, the mock, older models).
     thought_signature: bytes | None = None
+    call_id: str | None = None  # OpenAI pairs each result with this ID.
 
 
 @dataclass
@@ -180,8 +181,48 @@ def client_kwargs(settings) -> dict:
     }
 
 
+def _openai_messages(messages: list[Message]) -> list[dict]:
+    """The tool loop appends results in request order, even for repeated names."""
+    history = []
+    for message in messages:
+        role = message["role"]
+        if role == "user":
+            history.append({"role": "user", "content": message["text"]})
+        elif role == "model":
+            calls = message["function_calls"]
+            pending = iter(calls)
+            history.append(
+                {
+                    "role": "assistant",
+                    "content": message["text"] or None,
+                    "tool_calls": [
+                        {
+                            "id": call.call_id,
+                            "type": "function",
+                            "function": {
+                                "name": call.name,
+                                "arguments": json.dumps(call.args),
+                            },
+                        }
+                        for call in calls
+                    ],
+                }
+            )
+        elif role == "tool":
+            history.append(
+                {
+                    "role": "tool",
+                    "tool_call_id": next(pending).call_id,
+                    "content": json.dumps(message["response"]),
+                }
+            )
+        else:
+            raise ValueError(f"unknown message role {role!r}")
+    return history
+
+
 class LlmClient:
-    """Thin wrapper over google-genai with per-call usage/cost logging."""
+    """Provider adapter with per-call usage/cost logging."""
 
     def __init__(self) -> None:
         self._client = None
@@ -194,9 +235,81 @@ class LlmClient:
             self._client = genai.Client(**client_kwargs(get_settings()))
         return self._client
 
+    def _openai_client(self):
+        from openai import OpenAI
+
+        if self._client is None:
+            key = get_settings().openai_api_key.get_secret_value().strip()
+            if not key:
+                raise RuntimeError(
+                    "Set OPENAI_API_KEY in .env and restart the backend and worker."
+                )
+            self._client = OpenAI(api_key=key, timeout=120.0)
+        return self._client
+
+    def embed(self, db: Session, texts: list[str]) -> list[list[float]]:
+        from openai import APIError
+
+        model = "text-embedding-3-small"
+        try:
+            result = self._openai_client().embeddings.create(
+                model=model, input=texts, dimensions=256
+            )
+        except APIError:
+            raise RuntimeError("Embedding request failed") from None
+        self._log_call(
+            db,
+            "embedding",
+            LlmResult("", None, result.usage.prompt_tokens, 0, model),
+            None,
+            None,
+        )
+        return [entry.embedding for entry in result.data]
+
+    def _openai(self, model, messages, **options):
+        from openai import APIError
+
+        try:
+            completions = self._openai_client().chat.completions
+            request = (
+                completions.parse
+                if "response_format" in options
+                else completions.create
+            )
+            result = request(model=model, messages=messages, store=False, **options)
+        except APIError as exc:
+            # Provider error bodies can include parts of the key or course material.
+            status = getattr(exc, "status_code", None)
+            reason = {
+                401: "check OPENAI_API_KEY in .env",
+                429: "check quota and rate limits",
+            }.get(status, "check the model and connection")
+            raise RuntimeError(
+                f"OpenAI request failed ({status or 'network'}), {reason}."
+            ) from None
+        message = result.choices[0].message
+        if message.refusal:
+            raise RuntimeError("OpenAI declined the request.")
+        return message, result.usage
+
     def _call_api(
         self, model: str, prompt: str, response_schema: type[BaseModel] | None
     ) -> LlmResult:
+        if get_settings().use_openai:
+            options = {"response_format": response_schema} if response_schema else {}
+            message, usage = self._openai(
+                model, [{"role": "user", "content": prompt}], **options
+            )
+            if response_schema and message.parsed is None:
+                raise RuntimeError("OpenAI returned no structured output.")
+            return LlmResult(
+                message.content or "",
+                message.parsed if response_schema else None,
+                usage.prompt_tokens,
+                usage.completion_tokens,
+                model,
+            )
+
         from google.genai import types
 
         config = types.GenerateContentConfig(temperature=0.0)
@@ -219,6 +332,25 @@ class LlmClient:
     def _call_api_tools(
         self, model: str, messages: list[Message], tools: list[dict]
     ) -> ToolTurn:
+        if get_settings().use_openai:
+            declarations = [{"type": "function", "function": tool} for tool in tools]
+            options = {"tools": declarations} if declarations else {}
+            message, usage = self._openai(model, _openai_messages(messages), **options)
+            return ToolTurn(
+                text=message.content or "",
+                function_calls=[
+                    FunctionCall(
+                        name=call.function.name,
+                        args=json.loads(call.function.arguments),
+                        call_id=call.id,
+                    )
+                    for call in message.tool_calls or []
+                ],
+                input_tokens=usage.prompt_tokens,
+                output_tokens=usage.completion_tokens,
+                model=model,
+            )
+
         from google.genai import types
 
         config = types.GenerateContentConfig(

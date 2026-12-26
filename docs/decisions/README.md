@@ -26,3 +26,4 @@ rejected and why. Read these before changing the code they describe.
 | [ADR-0007](ADR-0007-upstream-dependencies.md) | Run upstream agents first, in order, and make staleness travel down the chain |
 | [ADR-0008](ADR-0008-quiz-agent.md) | Parse and resolve the quiz request inside the agent, and score on the server |
 | [ADR-0009](ADR-0009-cheat-sheet.md) | Pick the exam from the verified timeline and keep the pinned sheet in the browser |
+| [ADR-0010](ADR-0010-course-workspaces.md) | Resolve one course per HTTP request, background job or MCP session |

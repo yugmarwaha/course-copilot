@@ -4,14 +4,14 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-**Course Copilot** is a local-only, single-user, single-course study
+**Course Copilot** is a self-hosted, single-user, multi-course study
 assistant: a harness of AI agents turns course resources (notes, the public
 schedule/syllabus pages, GitLab repos) into grounded, always-current views.
-The **harness is the point** — agents plug in via a declarative manifest
-contract, and a new agent must work with zero changes to core harness code.
+Agents register through a declarative manifest. Prefer extending the
+agent registry over adding agent-specific logic to the orchestrator.
 Read `docs/harness.md` before touching agents or the orchestrator.
 
-Key invariants (do not change):
+Preserve compatibility when changing these contracts:
 - The fixed 11-tag resource vocabulary in `backend/app/config.py`.
 - The `AgentManifest` contract shape and `agents/` directory discovery.
 - The five built-in output archetypes' rendering/verification behavior.
@@ -47,12 +47,16 @@ npx tsc --noEmit
 
 ## Architecture Notes
 
-- LLM calls go through `app/core/llm.py` only (google-genai → Vertex AI,
-  signed in with ADC; project + model from `.env`); every call is cost-logged to `llm_calls`.
-  Purposes: classification | generation | verification. Setting
-  `LLM_BASE_URL` reroutes all traffic to the mock service (`mock_llm/`,
-  compose profile `mock`); never hardcode models or
-  bypass this module.
+- Resolve the course from the URL and `X-Course-Id`. Keep each SQLAlchemy
+  session bound to one course. Jobs recover the owner from the persisted row.
+  Study records use `CourseScoped`. See ADR-0010.
+- Course chat, planner, cards and integrations live in the study and
+  integrations routers. Read `frontend/src/pages/README.md` for navigation.
+
+- Route classification, generation and verification through `app/core/llm.py`.
+  It logs usage and cost for OpenAI (default) and Gemini on Vertex AI.
+  `LLM_PROVIDER` selects the provider. `LLM_BASE_URL` takes precedence for
+  the Vertex-compatible mock and never receives the OpenAI key.
 - Redis/RQ is the **agent job queue** ("agents" + "ingestion" queues, jobs
   in `app/worker.py`) — not a cache or session store.
 - Caching = fingerprint of resolved input state on `AgentRun`; cache hits
@@ -69,7 +73,7 @@ npx tsc --noEmit
 
 - Docs follow the `technical-writing` skill and must stay current
   (see `.claude/rules/keep-readmes-current.md`): folder `README.md` files,
-  `docs/decisions/`, and `docs/custom-agent.md`.
+  `docs/decisions/`, and `docs/cheat-sheet.md`.
 - Read a folder's `README.md` before opening its code. It summarizes the folder,
   so you only open the files the task needs.
 

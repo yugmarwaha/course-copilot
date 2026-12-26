@@ -3,10 +3,10 @@ from datetime import datetime
 from sqlalchemy import JSON, DateTime, ForeignKey, Integer, String, Text, func
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.database import Base
+from app.database import Base, CourseScoped
 
 
-class ToolCall(Base):
+class ToolCall(CourseScoped, Base):
     """One tool call an agent's model asked for, run or not.
 
     The trace behind GET /api/runs/{run_id}/tool-calls. The tool loop

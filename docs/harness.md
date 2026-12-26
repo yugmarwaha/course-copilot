@@ -1,5 +1,11 @@
 # The Harness: Contracts and Extension Points
 
+All resource resolution, runs, dependency outputs, traces, costs and cache
+lookups use the course bound to the SQLAlchemy session. The worker obtains
+that scope from the persisted target. HTTP clients send `X-Course-Id`.
+MCP selects `MCP_COURSE_ID`. See [ADR-0010](decisions/ADR-0010-course-workspaces.md).
+
+
 This is the reference for how agents plug into Course Copilot's
 orchestration engine, and where the harness can be extended. Read it before
 writing an agent.

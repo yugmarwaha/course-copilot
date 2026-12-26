@@ -6,7 +6,7 @@
 
 ## Problem
 
-`docs/custom-agent.md` describes an Exam Cheat Sheet: the student names an
+`docs/cheat-sheet.md` describes an Exam Cheat Sheet: the student names an
 exam, the agent collects key terms from the material before it, and the
 student pins entries until one page is full. Five questions are open. How does
 the agent know which exam and what date. What counts as "before" the exam.
@@ -45,7 +45,7 @@ What does "one page" mean on screen.
   `SourceRefs`. **Copy** puts the sheet on the clipboard as plain text.
   **Print** prints only the sheet.
 - **Pins live in the browser.** `localStorage` holds the pinned entries and
-  their order, keyed by exam title. An entry's key is its first source item id
+  their order, keyed by course, exam title and date (ADR-0010). An entry's key is its first source item id
   plus its excerpt, so pins survive a re-run that gives new row ids.
 - **Size meter.** An entry takes `ceil(len(heading + body) / 95)` lines. A page
   holds 70 lines. The meter shows lines used of 70 and turns red above 70.

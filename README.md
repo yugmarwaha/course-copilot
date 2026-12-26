@@ -4,9 +4,13 @@ A self-hosted study workspace for your courses. Turn syllabi and notes into a we
 
 ![Course overview in dark mode showing tasks, quiz accuracy, covered topics and deadlines](docs/screenshots/overview.webp)
 
-| [Study plan](docs/screenshots/study-plan.webp) | [Ask Copilot](docs/screenshots/ask-copilot.webp) |
-| --- | --- |
-| ![A seven-day plan with upcoming work and quiz scores by topic](docs/screenshots/study-plan.webp) | ![A conversation about graph traversal with quotes from lecture notes](docs/screenshots/ask-copilot.webp) |
+**Study plan**
+
+![A seven-day plan with upcoming work and quiz scores by topic](docs/screenshots/study-plan.webp)
+
+**Ask Copilot**
+
+![A conversation about graph traversal with quotes from lecture notes](docs/screenshots/ask-copilot.webp)
 
 *Screenshots use sample course data. Select a view above to see it at full size.*
 
